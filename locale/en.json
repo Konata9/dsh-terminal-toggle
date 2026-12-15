@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Terminal toggle",
-    "description": "Toggle the terminal with Cmd/Ctrl+J, like the VS Code panel toggle. Choose where it expands in Plugins -> Terminal toggle -> Configure Terminal toggle: Right sidebar (default) or Bottom of the window. In right-sidebar mode the shortcut shows or hides the sidebar terminal; in bottom mode it floats the terminal as a full-width panel pinned to the bottom of the window. The shell keeps running while hidden. Rebind the key in Settings -> General -> Edit shortcuts. Requires DSH 0.3.x. The bottom panel is a floating overlay: it does not push the conversation up, and hiding it also collapses the right sidebar."
+    "description": "Toggle the terminal with Cmd/Ctrl+J, like the VS Code panel toggle. Choose where it expands in Plugins -> Terminal toggle -> Configure Terminal toggle: Right sidebar (default) or Bottom of the window. In right-sidebar mode the shortcut shows or hides the sidebar terminal; in bottom mode it floats the terminal as a full-width panel pinned to the bottom of the window and slides it down when closing. Prewarm terminal (off by default) starts one hidden terminal for the session on screen so the first open is faster. The shell keeps running while hidden. Rebind the key in Settings -> General -> Edit shortcuts. Requires DSH 0.3.x. The bottom panel is a floating overlay: it does not push the conversation up, and hiding it also collapses the right sidebar."
   }
 }

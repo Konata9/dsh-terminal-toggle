@@ -40,7 +40,8 @@ address or the local directory.
 ## Configure the position
 
 Open **Plugins → Terminal toggle → Configure** and pick **Right sidebar** or
-**Bottom of the window**, then **Save**. **Restore default** clears the override.
+**Bottom of the window**, optionally enable **Prewarm terminal**, then **Save**.
+**Restore default** clears both overrides.
 
 The preference is a volatile Host config field, so it applies live without a
 restart. You can also set it in your profile's `cordis.patch.yml`:
@@ -49,7 +50,27 @@ restart. You can also set it in your profile's `cordis.patch.yml`:
 - id: terminal-toggle
   config:
     position: bottom   # or right
+    prewarm: true      # default false
 ```
+
+## Performance
+
+The first open is faster than the plain DSH flow in three ways:
+
+- A new terminal is created by the plugin at the panel's own grid size and the
+  tab opens already bound to that terminal, so the first screen is rendered at
+  the final size and the cursor stays visible.
+- That path skips the full shell discovery the built-in terminal performs twice
+  for a new terminal (before create, and again inside create). A shell remembered
+  by the terminal guide (`dsh.terminal.shell`) is still honored; otherwise the
+  execution environment's default shell is used.
+- **Prewarm terminal** (off by default) starts one hidden terminal for the
+  session on screen after a short idle delay, so the first `Cmd/Ctrl+J` attaches
+  instead of creating. It is closed when the session leaves the screen, when the
+  preference is turned off, or when a terminal tab appears.
+
+The lazy-loaded xterm renderer and the shell process itself are still DSH's
+cost, so the very first terminal in a page load can still take a moment.
 
 ## Language
 
@@ -70,11 +91,21 @@ allow `Mod+J`); bind an allowed combination there manually.
 - The bottom panel is a **floating overlay**: it sits above the conversation and
   does not push the conversation up. You can drag and resize it; the last rectangle
   is remembered for the next show.
+- Closing the bottom panel slides the floating panel down through the bottom
+  edge before docking it; the right sidebar keeps DSH's own collapse animation.
+  With `prefers-reduced-motion` the slide is skipped.
 - Hiding the bottom panel docks it back into the right sidebar and collapses that
   sidebar. If the sidebar was showing another tab, that tab is collapsed too. The
   shell process is never terminated by the toggle.
+- An existing terminal created in the right sidebar (or by **New terminal**) has
+  the sidebar's grid size; when it is shown at the bottom it is fitted again and
+  a program that does not repaint on resize may still need a scroll until the
+  shell redraws. New terminals created in bottom mode are sized for the panel.
 - With several terminal tabs the toggle prefers the last active one, otherwise the
   first; it does not cycle.
+- Prewarm keeps one hidden shell for the session on screen. It uses one of the
+  session's terminal slots and is left to DSH's idle reclamation if the page is
+  reloaded before it is used.
 - The plugin relies on DSH client services (`ctx.shortcuts`, `ctx.sidebarRight`) and
   the `plugins.row.config` slot, which are internal APIs. `engines.dsh` pins it to
   `^0.3.0-rc.2`; a newer DSH may refuse it until the range is reviewed.

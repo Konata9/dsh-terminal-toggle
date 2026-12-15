@@ -2,9 +2,10 @@
  * Client half of @konata9/dsh-terminal-toggle.
  * Registers one keyboard command (Cmd/Ctrl+J) that toggles the built-in sidebar
  * terminal, either in the right sidebar or as a full-width panel floated to the
- * bottom of the window, plus a Configure page for the position preference.
- * No Harness Client package is imported as a module; React comes from the
- * browser module table and all collaboration goes through cordis services.
+ * bottom of the window, plus a Configure page for the position and prewarm
+ * preferences. No Harness Client package is imported as a module; React comes
+ * from the browser module table and all collaboration goes through cordis
+ * services.
  */
 window.__ModuleLoader__.load({
   id: '@konata9/dsh-terminal-toggle',
@@ -14,6 +15,11 @@ window.__ModuleLoader__.load({
     const commandId = 'konata9.terminal.toggle'
     const rowKey = '@konata9/dsh-terminal-toggle#terminal-toggle'
     const TERMINAL = 'terminal'
+    const GUIDE = 'guide'
+    const SHELL_KEY = 'dsh.terminal.shell'
+    const PREWARM_DELAY_MS = 800
+    const ANIMATION_MS = 170
+    const ANIMATION_TIMEOUT_MS = 260
     const dictionaries = {
       en: {
         command: 'Toggle terminal',
@@ -23,6 +29,8 @@ window.__ModuleLoader__.load({
         positionRight: 'Right sidebar',
         positionBottom: 'Bottom of the window',
         positionHint: 'Right sidebar shows the terminal in the sidebar. Bottom floats it as a full-width panel pinned to the bottom of the window. The shell keeps running while hidden.',
+        prewarm: 'Prewarm terminal',
+        prewarmHint: 'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
         save: 'Save',
         saved: 'Saved',
         saveFailed: 'Save failed. Try again.',
@@ -39,6 +47,8 @@ window.__ModuleLoader__.load({
         positionRight: '右侧栏',
         positionBottom: '窗口底部',
         positionHint: '右侧栏在侧栏中显示终端；底部把终端浮出为贴住窗口底部、铺满宽度的面板。隐藏时 shell 继续运行。',
+        prewarm: '预热终端',
+        prewarmHint: '为当前屏幕上的会话预先启动一个隐藏终端，首次打开更快。会话打开期间会占用一个 shell。',
         save: '保存',
         saved: '已保存',
         saveFailed: '保存失败，请重试。',
@@ -56,11 +66,65 @@ window.__ModuleLoader__.load({
       return value === 'bottom' ? 'bottom' : 'right'
     }
 
+    /** Read the live prewarm preference; defaults to off. */
+    function prewarmOf(config) {
+      const ref = config && config.prewarm
+      return !!(ref && typeof ref.get === 'function' ? ref.get() : undefined)
+    }
+
+    /** A terminal identity the Host accepts ([\w-]{1,128}). */
+    function randomId() {
+      const c = globalThis.crypto
+      if (c && typeof c.randomUUID === 'function') return c.randomUUID()
+      if (c && typeof c.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16)
+        c.getRandomValues(bytes)
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+        return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
+      }
+      return 'term-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+    }
+
+    function clamp(value, min, max) {
+      return Math.max(min, Math.min(value, max))
+    }
+
     /** Bottom-anchored, full-width rectangle; reuses a remembered rectangle when present. */
     function bottomRect(width, height, cached) {
       if (cached && cached.width > 0 && cached.height > 0) return cached
       const h = Math.max(160, Math.min(Math.round(height * 0.35), Math.max(0, height - 60)))
       return { x: 0, y: Math.max(0, height - h), width, height: h }
+    }
+
+    /**
+     * Conservative terminal grid for a destination rectangle. The cell estimates
+     * deliberately overstate the emulator's metrics so the created grid never
+     * exceeds what the panel can show: the later fit only grows it, keeping the
+     * cursor visible from the first snapshot.
+     */
+    function gridFor(rect, fontSize, maxCols, maxRows) {
+      const rows = clamp(Math.floor((rect.height - 50) / (fontSize * 1.5)), 1, maxRows)
+      const cols = clamp(Math.floor((rect.width - 16) / (fontSize * 0.75)), 2, maxCols)
+      return { cols, rows }
+    }
+
+    function terminalFontSize(ctx) {
+      try {
+        const theme = ctx.get('theme')
+        const snapshot = theme && typeof theme.getTheme === 'function' ? theme.getTheme() : undefined
+        const size = snapshot && snapshot.fontSizes && snapshot.fontSizes.terminal
+        if (typeof size === 'number' && size > 0) return size
+      } catch (_themeUnavailable) { /* fall through to the default */ }
+      return 13
+    }
+
+    function rememberedShell() {
+      try {
+        const value = globalThis.localStorage ? globalThis.localStorage.getItem(SHELL_KEY) : null
+        return typeof value === 'string' && value !== '' ? value : undefined
+      } catch (_storageUnavailable) { return undefined }
     }
 
     /**
@@ -84,11 +148,149 @@ window.__ModuleLoader__.load({
       const box = typeof pane.getBoundingClientRect === 'function'
         ? pane.getBoundingClientRect()
         : { x: 0, y: 0, width: 0, height: 0 }
-      return { paneId, rect: { x: box.x, y: box.y, width: box.width, height: box.height } }
+      return {
+        paneId,
+        element: pane,
+        rect: { x: box.x, y: box.y, width: box.width, height: box.height },
+      }
+    }
+
+    function prefersReducedMotion() {
+      const view = globalThis.window
+      try {
+        return !!(view && typeof view.matchMedia === 'function' && view.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      } catch (_mediaUnavailable) { return false }
+    }
+
+    /** Slide the floating panel out through the bottom; resolves when done or timed out. */
+    async function slideAway(element) {
+      if (!element || typeof element.animate !== 'function' || prefersReducedMotion()) return undefined
+      let animation
+      try {
+        animation = element.animate(
+          [{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(100%)', opacity: 0 }],
+          { duration: ANIMATION_MS, easing: 'ease-in', fill: 'forwards' },
+        )
+      } catch (_animationUnavailable) { return undefined }
+      let timer
+      try {
+        const done = animation && animation.finished ? Promise.resolve(animation.finished).catch(() => {}) : Promise.resolve()
+        const timeout = new Promise((resolve) => {
+          timer = setTimeout(resolve, ANIMATION_TIMEOUT_MS)
+          if (timer && typeof timer.unref === 'function') timer.unref()
+        })
+        await Promise.race([done, timeout])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+      return animation
+    }
+
+    async function refreshInventory(ctx, sessionId) {
+      try {
+        const terminals = ctx.webTerminals
+        if (!terminals || typeof terminals.recover !== 'function') return undefined
+        const list = await terminals.recover(sessionId, true)
+        return Array.isArray(list) ? list : undefined
+      } catch (_inventoryUnavailable) { return undefined }
+    }
+
+    /**
+     * Check a freshly created terminal against the session list. A read already
+     * in flight can predate the creation, so a miss is retried once with a fresh
+     * list; an unreadable list stays unknown rather than failing the open.
+     */
+    async function terminalListed(ctx, sessionId, id) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const list = await refreshInventory(ctx, sessionId)
+        if (list === undefined) return undefined
+        if (list.some(info => info.id === id)) return true
+      }
+      return false
+    }
+
+    async function closeTerminal(ctx, sessionId, id) {
+      try {
+        const remote = ctx.remote && ctx.remote.terminal
+        if (remote && typeof remote.close === 'function') await remote.close(sessionId, id)
+      } catch (_closeFailed) { /* the Host reclaims abandoned idle terminals */ }
+    }
+
+    /**
+     * Create the PTY ourselves at the destination size, then let the tab's view
+     * adopt it by identity. This skips the view's full shell discovery and the
+     * second discovery inside create, and keeps the first snapshot inside the
+     * panel.
+     */
+    async function createTerminal(ctx, sessionId, rect, signal) {
+      const remote = ctx.remote && ctx.remote.terminal
+      if (!remote || typeof remote.environment !== 'function' || typeof remote.create !== 'function') return undefined
+      let environment
+      try {
+        const result = await remote.environment(sessionId, signal)
+        if (!result || result.ok !== true) return undefined
+        environment = result.value
+      } catch (_environmentFailed) { return undefined }
+      const fontSize = terminalFontSize(ctx)
+      const size = rect
+        ? gridFor(rect, fontSize, environment.maxCols, environment.maxRows)
+        : { cols: Math.min(80, environment.maxCols), rows: Math.min(24, environment.maxRows) }
+      const id = randomId()
+      const attempt = async (shellPath) => {
+        const request = { id, cols: size.cols, rows: size.rows }
+        if (shellPath !== undefined) request.shellPath = shellPath
+        const result = await remote.create(sessionId, request, signal)
+        return !!(result && result.ok === true)
+      }
+      let created = false
+      const shellPath = rememberedShell()
+      if (shellPath !== undefined) {
+        try { created = await attempt(shellPath) } catch (_preferredShellFailed) { created = false }
+      }
+      if (!created) {
+        try { created = await attempt(undefined) } catch (_createFailed) { created = false }
+      }
+      return created ? id : undefined
+    }
+
+    /** Open a terminal tab bound to an existing terminal identity; returns its tab. */
+    function openTerminalTab(sidebar, sessionId, terminalId, guideId) {
+      const before = new Set(sidebar.tabsIn(sessionId).map(tab => tab.id))
+      const options = { params: { terminalId } }
+      if (guideId !== undefined) options.replaceTab = guideId
+      sidebar.openTab(TERMINAL, options)
+      return sidebar.tabsIn(sessionId).find(tab => tab.kind === TERMINAL && !before.has(tab.id))
+    }
+
+    /** Ensure a terminal tab exists for this session, creating the PTY at the target size. */
+    async function ensureTerminalTab(ctx, sidebar, sessionId, rect, guideId, takePrewarmed, signal) {
+      let id = takePrewarmed(sessionId)
+      if (id !== undefined) {
+        if (await terminalListed(ctx, sessionId, id) === false) id = undefined
+      }
+      if (id === undefined) {
+        id = await createTerminal(ctx, sessionId, rect, signal)
+        if (id === undefined) return undefined
+        if (await terminalListed(ctx, sessionId, id) === false) {
+          void closeTerminal(ctx, sessionId, id)
+          return undefined
+        }
+      }
+      const tab = openTerminalTab(sidebar, sessionId, id, guideId)
+      if (tab === undefined) {
+        void closeTerminal(ctx, sessionId, id)
+        return undefined
+      }
+      return tab
+    }
+
+    function guideTabId(sidebar) {
+      const active = sidebar.active()
+      return active && active.kind === GUIDE ? active.id : undefined
     }
 
     /** Right-sidebar mode: collapse a shown terminal, reveal a hidden one, or create one. */
-    function toggleRight(sidebar, target) {
+    async function toggleRight(ctx, sidebar, target, takePrewarmed, signal) {
       const expanded = sidebar.isExpanded()
       const active = sidebar.active()
       if (expanded && active && active.kind === TERMINAL) {
@@ -96,17 +298,22 @@ window.__ModuleLoader__.load({
         return
       }
       const terminals = sidebar.tabsIn(target.sessionId).filter(tab => tab.kind === TERMINAL)
-      if (terminals.length === 0) {
+      if (terminals.length > 0) {
+        const tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
+        if (!expanded) sidebar.toggleExpanded()
+        sidebar.focus(tab.id)
+        return
+      }
+      const tab = await ensureTerminalTab(ctx, sidebar, target.sessionId, null, guideTabId(sidebar), takePrewarmed, signal)
+      if (tab === undefined) {
         sidebar.openTabFromTarget(TERMINAL, target)
         return
       }
-      const tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
-      if (!expanded) sidebar.toggleExpanded()
       sidebar.focus(tab.id)
     }
 
-    /** Bottom mode: hide a floated terminal (dock + collapse), or float one to the bottom. */
-    function toggleBottom(sidebar, target, state) {
+    /** Bottom mode: hide a floated terminal (slide down, dock, collapse) or float one at the bottom. */
+    async function toggleBottom(ctx, sidebar, target, state, takePrewarmed, signal) {
       const sessionId = target.sessionId
       const wasExpanded = sidebar.isExpanded()
       const recorded = state.get(sessionId)
@@ -116,24 +323,39 @@ window.__ModuleLoader__.load({
         const active = sidebar.active()
         tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
       }
-      if (!tab) {
-        const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
-        sidebar.openTabFromTarget(TERMINAL, target)
-        tab = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
-        if (!tab) return
-      }
-      const floated = floatPaneOf(tab.id)
-      if (floated) {
-        state.set(sessionId, { tabId: tab.id, rect: floated.rect })
-        sidebar.dock(floated.paneId)
-        if (sidebar.isExpanded()) sidebar.toggleExpanded()
+      const view = globalThis.window || globalThis
+      const rect = bottomRect(view.innerWidth || 1280, view.innerHeight || 800, tab && recorded && recorded.tabId === tab.id ? recorded.rect : undefined)
+      if (tab) {
+        const floated = floatPaneOf(tab.id)
+        if (floated) {
+          state.set(sessionId, { tabId: tab.id, rect: floated.rect })
+          const animation = await slideAway(floated.element)
+          try {
+            sidebar.dock(floated.paneId)
+            if (sidebar.isExpanded()) sidebar.toggleExpanded()
+          } finally {
+            if (animation && typeof animation.cancel === 'function') animation.cancel()
+          }
+          return
+        }
+        sidebar.float(tab.id, rect)
+        state.set(sessionId, { tabId: tab.id, rect })
+        if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
         return
       }
-      const cached = recorded && recorded.tabId === tab.id ? recorded.rect : undefined
-      const view = globalThis.window || globalThis
-      const rect = bottomRect(view.innerWidth || 1280, view.innerHeight || 800, cached)
-      sidebar.float(tab.id, rect)
-      state.set(sessionId, { tabId: tab.id, rect })
+      const created = await ensureTerminalTab(ctx, sidebar, sessionId, rect, undefined, takePrewarmed, signal)
+      if (created === undefined) {
+        const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
+        sidebar.openTabFromTarget(TERMINAL, target)
+        const fallback = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
+        if (!fallback) return
+        sidebar.float(fallback.id, rect)
+        state.set(sessionId, { tabId: fallback.id, rect })
+        if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
+        return
+      }
+      sidebar.float(created.id, rect)
+      state.set(sessionId, { tabId: created.id, rect })
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
     }
 
@@ -143,25 +365,40 @@ window.__ModuleLoader__.load({
       const form = props.form
       const t = props.t
       const state = form && form.state
-      const accepted = state && state.value && state.value.position === 'bottom' ? 'bottom' : 'right'
-      const draftState = React.useState(accepted)
-      const draft = draftState[0]
-      const setDraft = draftState[1]
+      const value = state && state.value ? state.value : {}
+      const acceptedPosition = value.position === 'bottom' ? 'bottom' : 'right'
+      const acceptedPrewarm = !!value.prewarm
+      const positionState = React.useState(acceptedPosition)
+      const draftPosition = positionState[0]
+      const setDraftPosition = positionState[1]
+      const prewarmState = React.useState(acceptedPrewarm)
+      const draftPrewarm = prewarmState[0]
+      const setDraftPrewarm = prewarmState[1]
       const statusState = React.useState('idle')
       const status = statusState[0]
       const setStatus = statusState[1]
-      React.useEffect(function () { setDraft(accepted) }, [accepted])
+      React.useEffect(function () { setDraftPosition(acceptedPosition) }, [acceptedPosition])
+      React.useEffect(function () { setDraftPrewarm(acceptedPrewarm) }, [acceptedPrewarm])
       if (view === 'summary') return React.createElement('span', null, t('summary'))
       const wrap = { display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--dsw-alias-label-primary)' }
       if (!state || state.status === 'loading') return React.createElement('p', { style: wrap }, t('loading'))
       if (state.status === 'unavailable') return React.createElement('p', { style: wrap }, t('unavailable'))
       const locked = !state.writable || status === 'saving'
-      const disabled = locked || draft === accepted
+      const changed = draftPosition !== acceptedPosition || draftPrewarm !== acceptedPrewarm
       function submit(ops) {
         setStatus('saving')
         Promise.resolve(form.mutate(ops, state.revision))
           .then(function (ok) { setStatus(ok ? 'saved' : 'failed') })
           .catch(function () { setStatus('failed') })
+      }
+      function save() {
+        const ops = []
+        if (draftPosition !== acceptedPosition) ops.push({ op: 'set', path: ['position'], value: draftPosition })
+        if (draftPrewarm !== acceptedPrewarm) ops.push({ op: 'set', path: ['prewarm'], value: draftPrewarm })
+        if (ops.length > 0) submit(ops)
+      }
+      function reset() {
+        submit([{ op: 'unset', path: ['position'] }, { op: 'unset', path: ['prewarm'] }])
       }
       const labelStyle = { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }
       const selectStyle = {
@@ -179,6 +416,7 @@ window.__ModuleLoader__.load({
         return Object.assign({}, buttonStyle, { cursor: off ? 'default' : 'pointer', opacity: off ? 0.6 : 1 })
       }
       const hintStyle = { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', margin: 0 }
+      const checkStyle = { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }
       const statusText = status === 'saved' ? t('saved')
         : status === 'failed' ? t('saveFailed')
         : state.writable ? '' : t('readonly')
@@ -189,21 +427,31 @@ window.__ModuleLoader__.load({
         React.createElement('label', { style: labelStyle },
           React.createElement('span', null, t('positionLabel')),
           React.createElement('select', {
-            style: selectStyle, value: draft, disabled: locked,
-            onChange: function (event) { setDraft(event.target.value); setStatus('idle') },
+            style: selectStyle, value: draftPosition, disabled: locked,
+            onChange: function (event) { setDraftPosition(event.target.value); setStatus('idle') },
           },
             React.createElement('option', { value: 'right' }, t('positionRight')),
             React.createElement('option', { value: 'bottom' }, t('positionBottom')),
           ),
         ),
+        React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+          React.createElement('label', { style: checkStyle },
+            React.createElement('input', {
+              type: 'checkbox', checked: draftPrewarm, disabled: locked,
+              onChange: function (event) { setDraftPrewarm(event.target.checked); setStatus('idle') },
+            }),
+            React.createElement('span', null, t('prewarm')),
+          ),
+          React.createElement('p', { style: hintStyle }, t('prewarmHint')),
+        ),
         React.createElement('div', { style: rowStyle },
           React.createElement('button', {
-            type: 'button', style: styleFor(disabled), disabled: disabled,
-            onClick: function () { submit([{ op: 'set', path: ['position'], value: draft }]) },
+            type: 'button', style: styleFor(locked || !changed), disabled: locked || !changed,
+            onClick: save,
           }, t('save')),
           React.createElement('button', {
             type: 'button', style: styleFor(locked), disabled: locked,
-            onClick: function () { submit([{ op: 'unset', path: ['position'] }]) },
+            onClick: reset,
           }, t('reset')),
           statusText ? React.createElement('span', {
             style: Object.assign({}, hintStyle, { color: statusColor }), role: 'status',
@@ -214,13 +462,104 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['locale', 'shortcuts', 'sidebarRight', 'slots'],
+      inject: ['locale', 'shortcuts', 'sidebarRight', 'slots', 'remote', 'remote.terminal', 'webTerminals', 'timer'],
       apply(ctx, config) {
         const t = ctx.locale.bind(namespace)
         const sidebar = ctx.sidebarRight
         const bottomState = new Map()
+        const prewarmed = new Map()
+        const busy = new Set()
+        const lifetime = new AbortController()
+        const timer = ctx.timer
 
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'terminal-toggle: copy')
+
+        const takePrewarmed = (sessionId) => {
+          const entry = prewarmed.get(sessionId)
+          if (entry === undefined) return undefined
+          prewarmed.delete(sessionId)
+          return entry.id
+        }
+
+        const cancelPrewarm = (sessionId) => {
+          const entry = prewarmed.get(sessionId)
+          if (entry === undefined) return
+          prewarmed.delete(sessionId)
+          if (entry.cancel) entry.cancel()
+          if (entry.id !== undefined) void closeTerminal(ctx, sessionId, entry.id)
+        }
+
+        ctx.effect(() => {
+          const mounted = sidebar.mounted
+          if (!mounted || typeof mounted.subscribe !== 'function') return undefined
+          let cancel = undefined
+          const clearTimer = () => {
+            if (cancel) cancel()
+            cancel = undefined
+          }
+          const reconcile = () => {
+            clearTimer()
+            const onScreen = mounted.getSnapshot()
+            const enabled = prewarmOf(config)
+            for (const sessionId of [...prewarmed.keys()]) {
+              if (!enabled || sessionId !== onScreen) cancelPrewarm(sessionId)
+            }
+            if (!enabled || onScreen === undefined) return
+            const position = positionOf(config)
+            const current = prewarmed.get(onScreen)
+            if (current !== undefined && current.position !== position) cancelPrewarm(onScreen)
+            if (sidebar.tabsIn(onScreen).some(tab => tab.kind === TERMINAL)) {
+              cancelPrewarm(onScreen)
+              return
+            }
+            if (prewarmed.has(onScreen)) return
+            const schedule = timer && typeof timer.timeout === 'function'
+              ? fn => timer.timeout(fn, PREWARM_DELAY_MS)
+              : fn => { const handle = setTimeout(fn, PREWARM_DELAY_MS); return () => clearTimeout(handle) }
+            cancel = schedule(() => {
+              cancel = undefined
+              if (!prewarmOf(config)) return
+              if (mounted.getSnapshot() !== onScreen) return
+              if (sidebar.tabsIn(onScreen).some(tab => tab.kind === TERMINAL)) return
+              if (prewarmed.has(onScreen)) return
+              const entry = { id: undefined, position: positionOf(config) }
+              prewarmed.set(onScreen, entry)
+              const view = globalThis.window || globalThis
+              const rect = entry.position === 'bottom'
+                ? bottomRect(view.innerWidth || 1280, view.innerHeight || 800)
+                : null
+              createTerminal(ctx, onScreen, rect, lifetime.signal).then((id) => {
+                if (prewarmed.get(onScreen) !== entry) {
+                  if (id !== undefined) void closeTerminal(ctx, onScreen, id)
+                  return
+                }
+                if (id === undefined) {
+                  prewarmed.delete(onScreen)
+                  return
+                }
+                entry.id = id
+              }).catch(() => {
+                if (prewarmed.get(onScreen) === entry) prewarmed.delete(onScreen)
+              })
+            })
+          }
+          const offMounted = mounted.subscribe(reconcile)
+          const prewarmRef = config && config.prewarm
+          const offPrewarm = prewarmRef && typeof prewarmRef.subscribe === 'function' ? prewarmRef.subscribe(reconcile) : undefined
+          const positionRef = config && config.position
+          const offPosition = positionRef && typeof positionRef.subscribe === 'function' ? positionRef.subscribe(reconcile) : undefined
+          const tabsRef = sidebar.openTabs
+          const offTabs = tabsRef && typeof tabsRef.subscribe === 'function' ? tabsRef.subscribe(reconcile) : undefined
+          reconcile()
+          return () => {
+            clearTimer()
+            if (offMounted) offMounted()
+            if (offPrewarm) offPrewarm()
+            if (offPosition) offPosition()
+            if (offTabs) offTabs()
+            for (const sessionId of [...prewarmed.keys()]) cancelPrewarm(sessionId)
+          }
+        }, 'terminal-toggle: prewarm')
 
         ctx.effect(() => {
           try {
@@ -241,13 +580,23 @@ window.__ModuleLoader__.load({
                 return {
                   status: 'handled',
                   run: () => {
+                    const sessionId = target.sessionId
+                    if (busy.has(sessionId)) return undefined
+                    busy.add(sessionId)
+                    let task
                     try {
-                      if (!sidebar.isTargetCurrent(target)) return
-                      if (positionOf(config) === 'bottom') toggleBottom(sidebar, target, bottomState)
-                      else toggleRight(sidebar, target)
+                      if (!sidebar.isTargetCurrent(target)) { busy.delete(sessionId); return undefined }
+                      task = positionOf(config) === 'bottom'
+                        ? toggleBottom(ctx, sidebar, target, bottomState, takePrewarmed, lifetime.signal)
+                        : toggleRight(ctx, sidebar, target, takePrewarmed, lifetime.signal)
                     } catch (error) {
+                      busy.delete(sessionId)
                       console.error('[terminal-toggle] toggle failed', error)
+                      return undefined
                     }
+                    return Promise.resolve(task).catch((error) => {
+                      console.error('[terminal-toggle] toggle failed', error)
+                    }).finally(() => { busy.delete(sessionId) })
                   },
                 }
               },
@@ -276,6 +625,8 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config', key: rowKey, locale: namespace,
         }, ConfigPage)), 'terminal-toggle: config page')
+
+        ctx.effect(() => () => { lifetime.abort() }, 'terminal-toggle: lifetime')
       },
     }
   },

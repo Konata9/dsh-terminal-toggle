@@ -1,4 +1,4 @@
-/** Host half: declares the synced position preference; the Client half owns all behavior. */
+/** Host half: declares the synced preferences; the Client half owns all behavior. */
 import z from '@deepseek-ai/schemastery'
 
 /**
@@ -7,6 +7,7 @@ import z from '@deepseek-ai/schemastery'
  */
 export const Config = z.object({
   position: z.union(['right', 'bottom']).default('right').volatile(),
+  prewarm: z.boolean().default(false).volatile(),
 })
 
 /** The Client module registers the shortcut, the toggle behavior, and the configuration page. */
