@@ -1,0 +1,3 @@
+- insert:
+    - id: terminal-toggle
+      name: '@konata9/dsh-terminal-toggle'
