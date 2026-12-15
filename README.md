@@ -16,7 +16,7 @@ press. The shell keeps running while hidden.
 | Position | Press `Cmd/Ctrl+J` |
 | --- | --- |
 | **Right sidebar** (default) | Terminal shown in the sidebar → collapse the sidebar. Terminal hidden → reveal and focus it. No terminal → create one. |
-| **Bottom of the window** | Terminal floated at the bottom → dock it back and collapse the sidebar (hidden, process alive). Terminal not floated → float it as a full-width bottom panel. No terminal → create one and float it. |
+| **Bottom of the window** | Terminal floated at the bottom → slide it down and keep it hidden in place (process alive, right sidebar untouched). Terminal not floated → float it as a full-width bottom panel. No terminal → create one and float it. |
 
 `Ctrl+\`` (the built-in **New terminal**) is left untouched.
 
@@ -91,12 +91,13 @@ allow `Mod+J`); bind an allowed combination there manually.
 - The bottom panel is a **floating overlay**: it sits above the conversation and
   does not push the conversation up. You can drag and resize it; the last rectangle
   is remembered for the next show.
-- Closing the bottom panel slides the floating panel down through the bottom
-  edge before docking it; the right sidebar keeps DSH's own collapse animation.
-  With `prefers-reduced-motion` the slide is skipped.
-- Hiding the bottom panel docks it back into the right sidebar and collapses that
-  sidebar. If the sidebar was showing another tab, that tab is collapsed too. The
-  shell process is never terminated by the toggle.
+- Closing the bottom panel slides it down through the bottom edge and leaves it
+  floated but out of sight (hidden, not focusable). The right sidebar, its tabs
+  and its open/closed state are not touched, and the shell process is never
+  terminated by the toggle. With `prefers-reduced-motion` the slide is skipped.
+- The hidden state is remembered per session in the browser's local storage, so
+  a hidden panel stays hidden after a page reload. Switching the position back to
+  **Right sidebar** docks the panel again.
 - An existing terminal created in the right sidebar (or by **New terminal**) has
   the sidebar's grid size; when it is shown at the bottom it is fitted again and
   a program that does not repaint on resize may still need a scroll until the

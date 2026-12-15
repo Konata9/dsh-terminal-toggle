@@ -11,16 +11,29 @@ import path from 'node:path'
 
 const floatRegistry = new Map()
 const animations = []
+const focusCalls = []
+const blurCalls = []
+const storage = new Map()
+const frames = []
 let reduceMotion = false
 let captured = null
 
+globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length }
+globalThis.cancelAnimationFrame = (id) => { if (frames[id - 1]) frames[id - 1] = () => {} }
 globalThis.window = {
   __ModuleLoader__: { load(reg) { captured = reg } },
   innerWidth: 1200,
   innerHeight: 800,
   matchMedia() { return { matches: reduceMotion } },
 }
+globalThis.localStorage = {
+  getItem(key) { return storage.has(key) ? storage.get(key) : null },
+  setItem(key, value) { storage.set(key, String(value)) },
+  removeItem(key) { storage.delete(key) },
+}
 globalThis.document = {
+  activeElement: null,
+  documentElement: {},
   querySelector(selector) {
     const match = /\[data-dockkit-tab="([^"]*)"\]/.exec(selector)
     const tabId = match && match[1]
@@ -45,12 +58,23 @@ const plugin = captured.factory((name) => {
 assert.deepEqual(plugin.inject, ['locale', 'shortcuts', 'sidebarRight', 'slots', 'remote', 'remote.terminal', 'webTerminals', 'timer'])
 
 function makeFloatElement(paneId, rect) {
+  const attributes = new Map()
   return {
     dataset: { dockkitFloat: paneId },
+    style: {},
+    inert: false,
     getBoundingClientRect: () => rect,
+    setAttribute(name, value) { attributes.set(name, value) },
+    removeAttribute(name) { attributes.delete(name) },
+    getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null },
+    contains(node) { return !!node && node.paneId === paneId },
+    querySelector(selector) {
+      return selector === '.xterm textarea' ? { focus() { focusCalls.push(paneId) } } : null
+    },
     animate(keyframes, options) {
-      animations.push({ paneId, keyframes, options })
-      return { finished: Promise.resolve(), cancel() {} }
+      const animation = { paneId, keyframes, options, cancelled: false, finished: Promise.resolve(), cancel() { this.cancelled = true } }
+      animations.push(animation)
+      return animation
     },
   }
 }
@@ -62,6 +86,12 @@ function flush() {
 function buildEnv(opts = {}) {
   floatRegistry.clear()
   animations.length = 0
+  focusCalls.length = 0
+  blurCalls.length = 0
+  frames.length = 0
+  storage.clear()
+  if (opts.concealed) storage.set('dsh.terminal-toggle.concealed.v1', JSON.stringify(opts.concealed))
+  globalThis.document.activeElement = null
   reduceMotion = !!opts.reduceMotion
   const tabs = (opts.tabs || []).map(tab => ({ ...tab }))
   const hostTerminals = []
@@ -119,7 +149,7 @@ function buildEnv(opts = {}) {
       for (const [tabId, entry] of floatRegistry) {
         if (entry.paneId === paneId) floatRegistry.delete(tabId)
       }
-      state.expanded = true
+      state.expanded = true // the real unfloatPane expands the column
       state.calls.push('dock:' + paneId)
     },
     commandTarget: () => state.noSession ? undefined : {
@@ -210,6 +240,7 @@ function buildEnv(opts = {}) {
   plugin.apply(ctx, config)
   return {
     command, sidebar, state, tabs, config, cleanups, dictionaries, remoteCalls, hostTerminals, timers,
+    frames,
     setPosition(next) { position = next; notify(positionListeners) },
     setPrewarm(next) { prewarmValue = next; notify(prewarmListeners) },
     setMounted(next) { state.mounted = next; notify(mountedListeners) },
@@ -312,53 +343,96 @@ test('bottom: docked terminal floats to the bottom', async () => {
   assert.equal(env.state.expanded, false)
 })
 
-test('bottom: floated terminal slides down before docking and hiding', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom' })
-  await env.run()
+test('bottom: floated terminal slides down and stays concealed in place', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: true, position: 'bottom' })
+  await env.run() // float the docked terminal; the expanded right column stays as it was
+  assert.ok(floatRegistry.has('t1'))
+  const entry = floatRegistry.get('t1')
   const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  entry.rect = rect
+  entry.element = makeFloatElement(entry.paneId, rect)
   animations.length = 0
-  env.state.expanded = false
-  await env.run()
+  globalThis.document.activeElement = { paneId: entry.paneId, blur() { blurCalls.push('blurred') } }
+  await env.run() // hide
   assert.equal(animations.length, 1, 'one slide-out animation')
   assert.ok(animations[0].keyframes[1].transform.includes('100%'))
-  assert.equal(floatRegistry.size, 0, 'no longer floated')
-  assert.equal(env.state.expanded, false, 'sidebar collapsed after dock')
-  assert.ok(env.state.calls.includes('dock:float-t1'))
+  assert.ok(animations[0].cancelled, 'animation released once concealed')
+  assert.ok(floatRegistry.has('t1'), 'still floated: nothing moved to the right sidebar')
+  assert.ok(!env.state.calls.some(call => call.startsWith('dock:')), 'right sidebar untouched')
+  assert.equal(env.state.expanded, true, 'right column expansion unchanged')
+  const element = floatRegistry.get('t1').element
+  assert.equal(element.style.visibility, 'hidden')
+  assert.equal(element.getAttribute('aria-hidden'), 'true')
+  assert.equal(element.inert, true)
+  assert.deepEqual(blurCalls, ['blurred'], 'focus left the hidden panel')
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.concealed.v1')).s1, 't1')
 })
 
-test('bottom: reduced motion skips the animation', async () => {
+test('bottom: a concealed panel slides back up and regains focus', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom' })
+  await env.run() // float
+  await env.run() // conceal
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
+  animations.length = 0
+  await env.run() // reveal in place
+  const element = floatRegistry.get('t1').element
+  assert.equal(element.style.visibility, '')
+  assert.equal(element.style.transform, '')
+  assert.equal(element.getAttribute('aria-hidden'), null)
+  assert.equal(element.inert, false)
+  assert.equal(animations.length, 1, 'one slide-in animation')
+  assert.ok(animations[0].keyframes[0].transform.includes('100%'))
+  assert.deepEqual(focusCalls, ['float-t1'])
+  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
+})
+
+test('bottom: reduced motion conceals without animation', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom', reduceMotion: true })
   await env.run()
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
   animations.length = 0
   await env.run()
   assert.equal(animations.length, 0)
-  assert.equal(floatRegistry.size, 0)
+  assert.ok(floatRegistry.has('t1'))
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
 })
 
-test('bottom: remembers the panel rectangle across hide/show', async () => {
+test('bottom: remembers the panel rectangle when the terminal is docked again', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom' })
   await env.run()
   const first = floatRegistry.get('t1').rect
-  floatRegistry.set('t1', {
-    paneId: 'float-t1', rect: { x: 0, y: 400, width: 1200, height: 400 },
-    element: makeFloatElement('float-t1', { x: 0, y: 400, width: 1200, height: 400 }),
-  })
+  const rect = { x: 0, y: 400, width: 1200, height: 400 }
+  const entry = floatRegistry.get('t1')
+  entry.rect = rect
+  entry.element = makeFloatElement(entry.paneId, rect)
   await env.run() // hide -> caches the live rect
-  assert.equal(floatRegistry.size, 0)
-  await env.run() // show -> reuses cached rect
-  assert.deepEqual(floatRegistry.get('t1').rect, { x: 0, y: 400, width: 1200, height: 400 })
-  assert.notDeepEqual(first, { x: 0, y: 400, width: 1200, height: 400 })
+  floatRegistry.delete('t1') // the person docks the panel back by hand
+  await env.run() // show -> floats again with the remembered rect
+  assert.deepEqual(floatRegistry.get('t1').rect, rect)
+  assert.notDeepEqual(first, rect)
 })
 
-test('switching position back to right docks a floated terminal', async () => {
+test('switching position back to right reveals and docks a floated terminal', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom' })
-  await env.run()
-  assert.ok(floatRegistry.has('t1'))
+  await env.run() // float
+  await env.run() // conceal
   env.setPosition('right')
   assert.equal(floatRegistry.size, 0, 'docked back on config change')
+  assert.equal(env.state.expanded, true, 'docking reveals the terminal in the right column')
+  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
+})
+
+test('a concealed panel is re-hidden after a reload', () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom',
+    concealed: { s1: 't1' },
+  })
+  const rect = { x: 0, y: 520, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  assert.equal(env.frames.length, 1, 'enforcement scheduled')
+  for (const frame of env.frames.splice(0)) frame()
+  const element = floatRegistry.get('t1').element
+  assert.equal(element.style.visibility, 'hidden')
+  assert.equal(element.inert, true)
 })
 
 test('create failure falls back to the built-in flow', async () => {
@@ -415,12 +489,15 @@ test('prewarm closes when disabled or when a terminal tab appears', async () => 
   assert.equal(env2.hostTerminals.length, 0)
 })
 
-test('dispose clears state and subscriptions', async () => {
+test('dispose reveals concealed panels and clears state', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], position: 'bottom' })
   await env.run()
+  await env.run() // conceal
+  const element = floatRegistry.get('t1').element
+  assert.equal(element.style.visibility, 'hidden')
   for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
-  env.setPosition('right')
-  assert.ok(true)
+  assert.equal(element.style.visibility, '')
+  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
 })
 
 test('registers complete English and Chinese dictionaries', () => {

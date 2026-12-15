@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
     const TERMINAL = 'terminal'
     const GUIDE = 'guide'
     const SHELL_KEY = 'dsh.terminal.shell'
+    const CONCEALED_KEY = 'dsh.terminal-toggle.concealed.v1'
     const PREWARM_DELAY_MS = 800
     const ANIMATION_MS = 170
     const ANIMATION_TIMEOUT_MS = 260
@@ -186,6 +187,157 @@ window.__ModuleLoader__.load({
       return animation
     }
 
+    /** Slide the panel back up from the bottom edge; resolves when done or timed out. */
+    async function slideIn(element) {
+      if (!element || typeof element.animate !== 'function' || prefersReducedMotion()) return
+      let timer
+      try {
+        const animation = element.animate(
+          [{ transform: 'translateY(100%)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }],
+          { duration: ANIMATION_MS, easing: 'ease-out' },
+        )
+        const done = animation && animation.finished ? Promise.resolve(animation.finished).catch(() => {}) : Promise.resolve()
+        const timeout = new Promise((resolve) => {
+          timer = setTimeout(resolve, ANIMATION_TIMEOUT_MS)
+          if (timer && typeof timer.unref === 'function') timer.unref()
+        })
+        await Promise.race([done, timeout])
+      } catch (_animationUnavailable) { /* the panel simply appears */ }
+      finally { if (timer !== undefined) clearTimeout(timer) }
+    }
+
+    /**
+     * Keep a floated panel mounted but out of sight: the terminal process keeps
+     * running, the right sidebar's layout is untouched, and the panel is neither
+     * focusable nor reachable by pointer or assistive technology.
+     */
+    function conceal(element) {
+      try {
+        element.style.transform = 'translateY(100%)'
+        element.style.visibility = 'hidden'
+        element.setAttribute('aria-hidden', 'true')
+        element.inert = true
+      } catch (_concealFailed) { /* a detached element needs no concealment */ }
+    }
+
+    function reveal(element) {
+      try {
+        element.style.transform = ''
+        element.style.visibility = ''
+        element.removeAttribute('aria-hidden')
+        element.inert = false
+      } catch (_revealFailed) { /* nothing to undo */ }
+    }
+
+    function isConcealed(element) {
+      return !!(element && element.style && element.style.visibility === 'hidden')
+    }
+
+    function blurInside(element) {
+      try {
+        const active = globalThis.document && globalThis.document.activeElement
+        if (active && typeof element.contains === 'function' && element.contains(active)
+          && typeof active.blur === 'function') active.blur()
+      } catch (_blurFailed) { /* focus stays where it is */ }
+    }
+
+    function focusTerminal(element) {
+      try {
+        const input = typeof element.querySelector === 'function' ? element.querySelector('.xterm textarea') : null
+        if (input && typeof input.focus === 'function') input.focus({ preventScroll: true })
+      } catch (_focusFailed) { /* the person can click the terminal */ }
+    }
+
+    /** A measured rectangle is usable only when it is a real on-screen box. */
+    function saneRect(rect, viewHeight) {
+      if (!rect || !(rect.width > 0) || !(rect.height > 0)) return undefined
+      if (rect.y >= viewHeight || rect.x < 0) return undefined
+      return rect
+    }
+
+    /**
+     * Per-session record of panels hidden in place, kept in localStorage so a
+     * page reload restores the hidden state of a persisted floating panel.
+     */
+    function createConcealState(sidebar, isBottom) {
+      let stored = {}
+      try {
+        const raw = globalThis.localStorage ? globalThis.localStorage.getItem(CONCEALED_KEY) : null
+        const parsed = raw === null ? undefined : JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed
+      } catch (_storageUnavailable) { stored = {} }
+      const persist = () => {
+        try {
+          if (globalThis.localStorage) globalThis.localStorage.setItem(CONCEALED_KEY, JSON.stringify(stored))
+        } catch (_storageUnavailable) { /* the state stays in memory for this page */ }
+      }
+      const listed = (sessionId, tabId) => {
+        const inventory = sidebar.openTabs
+        if (!inventory || typeof inventory.getSnapshot !== 'function') return false
+        return inventory.getSnapshot().some(entry => entry.sessionId === sessionId
+          && entry.tabId === tabId && entry.kind === TERMINAL)
+      }
+      const state = {
+        remember(sessionId, tabId) { stored[sessionId] = tabId; persist() },
+        forget(sessionId) {
+          if (!Object.hasOwn(stored, sessionId)) return
+          delete stored[sessionId]
+          persist()
+        },
+        entries() { return Object.entries(stored) },
+        /** Re-hide panels that are still in the layout but lost their concealment. */
+        enforce() {
+          if (!isBottom() || Object.keys(stored).length === 0) return
+          for (const [sessionId, tabId] of Object.entries(stored)) {
+            if (!listed(sessionId, tabId)) { state.forget(sessionId); continue }
+            const floated = floatPaneOf(tabId)
+            if (floated && !isConcealed(floated.element)) conceal(floated.element)
+          }
+        },
+        revealAll() {
+          for (const [, tabId] of Object.entries(stored)) {
+            const floated = floatPaneOf(tabId)
+            if (floated) reveal(floated.element)
+          }
+        },
+        /** Follow layout and DOM changes; returns a disposer that reveals every panel. */
+        watch() {
+          let frame
+          let timerFrame = false
+          const schedule = () => {
+            if (frame !== undefined) return
+            const raf = globalThis.requestAnimationFrame
+            if (typeof raf === 'function') { frame = raf(() => { frame = undefined; state.enforce() }) }
+            else { timerFrame = true; frame = setTimeout(() => { frame = undefined; state.enforce() }, 16) }
+          }
+          const offTabs = sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function'
+            ? sidebar.openTabs.subscribe(schedule) : undefined
+          const offMounted = sidebar.mounted && typeof sidebar.mounted.subscribe === 'function'
+            ? sidebar.mounted.subscribe(schedule) : undefined
+          const Observer = globalThis.MutationObserver
+          let observer
+          if (typeof Observer === 'function' && globalThis.document) {
+            observer = new Observer(schedule)
+            observer.observe(globalThis.document.documentElement || globalThis.document, { childList: true, subtree: true })
+          }
+          schedule()
+          return () => {
+            if (frame !== undefined) {
+              if (timerFrame) clearTimeout(frame)
+              else if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(frame)
+            }
+            if (offTabs) offTabs()
+            if (offMounted) offMounted()
+            if (observer) observer.disconnect()
+            state.revealAll()
+            stored = {}
+            persist()
+          }
+        },
+      }
+      return state
+    }
+
     async function refreshInventory(ctx, sessionId) {
       try {
         const terminals = ctx.webTerminals
@@ -312,8 +464,12 @@ window.__ModuleLoader__.load({
       sidebar.focus(tab.id)
     }
 
-    /** Bottom mode: hide a floated terminal (slide down, dock, collapse) or float one at the bottom. */
-    async function toggleBottom(ctx, sidebar, target, state, takePrewarmed, signal) {
+    /**
+     * Bottom mode: a shown panel slides down and stays hidden in place (nothing
+     * on the right side changes); a hidden panel slides back up; a docked
+     * terminal is floated to the bottom.
+     */
+    async function toggleBottom(ctx, sidebar, target, state, concealState, takePrewarmed, signal) {
       const sessionId = target.sessionId
       const wasExpanded = sidebar.isExpanded()
       const recorded = state.get(sessionId)
@@ -324,22 +480,33 @@ window.__ModuleLoader__.load({
         tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
       }
       const view = globalThis.window || globalThis
-      const rect = bottomRect(view.innerWidth || 1280, view.innerHeight || 800, tab && recorded && recorded.tabId === tab.id ? recorded.rect : undefined)
+      const width = view.innerWidth || 1280
+      const height = view.innerHeight || 800
+      const cached = tab && recorded && recorded.tabId === tab.id ? saneRect(recorded.rect, height) : undefined
+      const rect = bottomRect(width, height, cached)
       if (tab) {
         const floated = floatPaneOf(tab.id)
         if (floated) {
-          state.set(sessionId, { tabId: tab.id, rect: floated.rect })
-          const animation = await slideAway(floated.element)
-          try {
-            sidebar.dock(floated.paneId)
-            if (sidebar.isExpanded()) sidebar.toggleExpanded()
-          } finally {
-            if (animation && typeof animation.cancel === 'function') animation.cancel()
+          if (isConcealed(floated.element)) {
+            reveal(floated.element)
+            concealState.forget(sessionId)
+            state.set(sessionId, { tabId: tab.id, rect: cached || saneRect(floated.rect, height) || rect })
+            await slideIn(floated.element)
+            focusTerminal(floated.element)
+            return
           }
+          const live = saneRect(floated.rect, height) || cached || rect
+          state.set(sessionId, { tabId: tab.id, rect: live })
+          const animation = await slideAway(floated.element)
+          conceal(floated.element)
+          if (animation && typeof animation.cancel === 'function') animation.cancel()
+          blurInside(floated.element)
+          concealState.remember(sessionId, tab.id)
           return
         }
         sidebar.float(tab.id, rect)
         state.set(sessionId, { tabId: tab.id, rect })
+        concealState.forget(sessionId)
         if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
         return
       }
@@ -351,11 +518,13 @@ window.__ModuleLoader__.load({
         if (!fallback) return
         sidebar.float(fallback.id, rect)
         state.set(sessionId, { tabId: fallback.id, rect })
+        concealState.forget(sessionId)
         if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
         return
       }
       sidebar.float(created.id, rect)
       state.set(sessionId, { tabId: created.id, rect })
+      concealState.forget(sessionId)
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
     }
 
@@ -471,8 +640,11 @@ window.__ModuleLoader__.load({
         const busy = new Set()
         const lifetime = new AbortController()
         const timer = ctx.timer
+        const concealState = createConcealState(sidebar, () => positionOf(config) === 'bottom')
 
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'terminal-toggle: copy')
+
+        ctx.effect(() => concealState.watch(), 'terminal-toggle: concealment')
 
         const takePrewarmed = (sessionId) => {
           const entry = prewarmed.get(sessionId)
@@ -587,7 +759,7 @@ window.__ModuleLoader__.load({
                     try {
                       if (!sidebar.isTargetCurrent(target)) { busy.delete(sessionId); return undefined }
                       task = positionOf(config) === 'bottom'
-                        ? toggleBottom(ctx, sidebar, target, bottomState, takePrewarmed, lifetime.signal)
+                        ? toggleBottom(ctx, sidebar, target, bottomState, concealState, takePrewarmed, lifetime.signal)
                         : toggleRight(ctx, sidebar, target, takePrewarmed, lifetime.signal)
                     } catch (error) {
                       busy.delete(sessionId)
@@ -610,15 +782,28 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const sync = () => {
             if (positionOf(config) !== 'right') return
-            for (const recorded of bottomState.values()) {
-              const floated = floatPaneOf(recorded.tabId)
+            const tabIds = new Set([
+              ...bottomState.values(),
+              ...concealState.entries().map(([, tabId]) => ({ tabId })),
+            ].map(recorded => recorded.tabId))
+            for (const tabId of tabIds) {
+              const floated = floatPaneOf(tabId)
               if (!floated) continue
-              try { sidebar.dock(floated.paneId) }
+              try {
+                reveal(floated.element)
+                sidebar.dock(floated.paneId)
+              }
               catch (error) { console.error('[terminal-toggle] dock-back failed', error) }
             }
+            for (const [sessionId] of concealState.entries()) concealState.forget(sessionId)
           }
           const ref = config && config.position
           const off = ref && typeof ref.subscribe === 'function' ? ref.subscribe(sync) : undefined
+          const offTabs = sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function'
+            ? sidebar.openTabs.subscribe(sync) : undefined
+          const offMounted = sidebar.mounted && typeof sidebar.mounted.subscribe === 'function'
+            ? sidebar.mounted.subscribe(sync) : undefined
+          sync()
           return () => { if (off) off(); bottomState.clear() }
         }, 'terminal-toggle: position sync')
 
