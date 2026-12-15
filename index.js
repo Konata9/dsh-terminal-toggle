@@ -8,6 +8,7 @@ import z from '@deepseek-ai/schemastery'
 export const Config = z.object({
   position: z.union(['right', 'bottom']).default('right').volatile(),
   prewarm: z.boolean().default(false).volatile(),
+  language: z.union(['auto', 'zh', 'en']).default('auto').volatile(),
 })
 
 /** The Client module registers the shortcut, the toggle behavior, and the configuration page. */

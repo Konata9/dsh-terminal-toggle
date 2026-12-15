@@ -34,10 +34,11 @@ dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
 
 也可以在 Desktop 的 **插件 → 添加插件** 中粘贴 Git 地址或本地目录。
 
-## 配置展开位置
+## 配置
 
-打开 **插件 → 终端切换 → Configure**，选择 **右侧栏** 或 **窗口底部**，然后 **保存**。
-可以同时开启 **预热终端**。**恢复默认** 会清除两个自定义值。
+打开 **插件 → dsh-terminal-toggle → Configure**，选择 **右侧栏** 或 **窗口底部**，然后 **保存**。
+可以同时开启 **预热终端**，并在 **语言** 中选择 **跟随 DSH / 中文 / English**。
+**恢复默认** 会清除所有自定义值。
 
 该配置是 Host 的 volatile 字段，保存后即时生效，无需重启。也可以在 profile 的
 `cordis.patch.yml` 中设置：
@@ -47,6 +48,7 @@ dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
   config:
     position: bottom   # 或 right
     prewarm: true      # 默认 false
+    language: auto     # auto | zh | en
 ```
 
 ## 性能
@@ -61,7 +63,13 @@ xterm 渲染器的懒加载与 shell 进程本身仍是 DSH 的成本，所以�
 
 ## 语言
 
-插件跟随 DSH 的界面语言，命令名称、配置页和插件页描述都提供完整的中文（`zh`）与英文（`en`）文案。DSH 默认使用系统语言，找不到时回退到英文；可在 **设置 → 通用 → 语言** 中修改，插件即时生效，无需重启。
+插件的命令名称与配置页提供完整的中文（`zh`）与英文（`en`）文案。默认跟随 DSH 的界面语言（DSH 默认使用系统语言，找不到时回退到英文；可在 **设置 → 通用 → 语言** 中修改）。
+
+若要单独覆盖本插件的语言，打开 **插件 → dsh-terminal-toggle → 配置 → 语言**，选择 **跟随 DSH**、**中文** 或 **English**，然后 **保存**。命令名称与配置页即时生效，无需重启。
+
+插件列表里显示的名称为 `dsh-terminal-toggle`、描述为英文，且不随界面语言变化：包内只提供
+英文元数据（`locale/en.json`），与其他插件的惯例一致，因此无论 DSH 界面语言是什么，列表
+读起来都是统一的。
 
 ## 修改快捷键
 

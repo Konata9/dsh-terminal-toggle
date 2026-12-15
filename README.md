@@ -37,11 +37,12 @@ dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
 In the Desktop app you can also use **Plugins → Add plugin** and paste the Git
 address or the local directory.
 
-## Configure the position
+## Configure
 
-Open **Plugins → Terminal toggle → Configure** and pick **Right sidebar** or
-**Bottom of the window**, optionally enable **Prewarm terminal**, then **Save**.
-**Restore default** clears both overrides.
+Open **Plugins → dsh-terminal-toggle → Configure** and pick **Right sidebar** or
+**Bottom of the window**, optionally enable **Prewarm terminal**, and choose the
+**Language** (Follow DSH / 中文 / English), then **Save**. **Restore default**
+clears all overrides.
 
 The preference is a volatile Host config field, so it applies live without a
 restart. You can also set it in your profile's `cordis.patch.yml`:
@@ -51,6 +52,7 @@ restart. You can also set it in your profile's `cordis.patch.yml`:
   config:
     position: bottom   # or right
     prewarm: true      # default false
+    language: auto     # auto | zh | en
 ```
 
 ## Performance
@@ -74,11 +76,19 @@ cost, so the very first terminal in a page load can still take a moment.
 
 ## Language
 
-The plugin follows DSH's UI language and ships complete Chinese (`zh`) and English
-(`en`) text for the command label, the Configure page, and its plugin-page
-description. DSH defaults the language to your system language and falls back to
-English; change it in **Settings → General → Language**. The plugin updates live,
-with no restart.
+The plugin ships complete Chinese (`zh`) and English (`en`) text for the command
+label and the Configure page. By default it follows DSH's UI language, which
+defaults to your system language and falls back to English; change that in
+**Settings → General → Language**.
+
+To override the language for this plugin only, open **Plugins → dsh-terminal-toggle →
+Configure → Language** and pick **Follow DSH**, **中文**, or **English**, then
+**Save**. The command label and the Configure page update live, with no restart.
+
+The name this plugin shows in the Plugins list is `dsh-terminal-toggle`, with an
+English description, in every language: the package ships English locale metadata
+only (`locale/en.json`), the same convention the other plugins follow, so the list
+reads uniformly whatever DSH's UI language is.
 
 ## Rebind the key
 

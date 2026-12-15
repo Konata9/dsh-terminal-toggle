@@ -108,8 +108,13 @@ function buildEnv(opts = {}) {
   }
   let position = opts.position ?? 'right'
   let prewarmValue = opts.prewarm ?? false
+  let languageValue = opts.language ?? 'auto'
+  const dshLocale = opts.dshLocale ?? 'zh'
+  let localeRevision = 0
+  let localeRegisterCalls = 0
   const positionListeners = new Set()
   const prewarmListeners = new Set()
+  const languageListeners = new Set()
   const mountedListeners = new Set()
   const openTabsListeners = new Set()
   const notify = (set) => { for (const fn of set) fn() }
@@ -210,8 +215,13 @@ function buildEnv(opts = {}) {
       get: () => prewarmValue,
       subscribe(fn) { prewarmListeners.add(fn); return () => prewarmListeners.delete(fn) },
     },
+    language: {
+      get: () => languageValue,
+      subscribe(fn) { languageListeners.add(fn); return () => languageListeners.delete(fn) },
+    },
   }
   let command = null
+  let configPage = null
   let dictionaries = undefined
   const cleanups = []
   const ctx = {
@@ -228,12 +238,19 @@ function buildEnv(opts = {}) {
     },
     locale: {
       bind: () => (key) => key,
-      register: (_namespace, dicts) => { dictionaries = dicts; return () => {} },
+      getSnapshot: () => ({ active: dshLocale, revision: localeRevision, locales: [] }),
+      subscribe: () => () => {},
+      register: (_namespace, dicts) => {
+        dictionaries = dicts
+        localeRegisterCalls += 1
+        localeRevision += 1
+        return () => {}
+      },
     },
     shortcuts: { register(cmd) { command = cmd; return () => {} } },
     slots: {
       inject: (key, cb) => { cb(); return () => {} },
-      register: () => () => {},
+      register(options, component) { configPage = { options, component }; return () => {} },
     },
     effect(setup) { const cleanup = setup(); cleanups.push(cleanup); return cleanup },
   }
@@ -241,8 +258,11 @@ function buildEnv(opts = {}) {
   return {
     command, sidebar, state, tabs, config, cleanups, dictionaries, remoteCalls, hostTerminals, timers,
     frames,
+    configPage,
     setPosition(next) { position = next; notify(positionListeners) },
     setPrewarm(next) { prewarmValue = next; notify(prewarmListeners) },
+    setLanguage(next) { languageValue = next; notify(languageListeners) },
+    localeRegisterCalls: () => localeRegisterCalls,
     setMounted(next) { state.mounted = next; notify(mountedListeners) },
     notifyOpenTabs,
     async run() {
@@ -498,6 +518,87 @@ test('dispose reveals concealed panels and clears state', async () => {
   for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
   assert.equal(element.style.visibility, '')
   assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
+})
+
+test('language: auto follows the DSH active locale', () => {
+  assert.equal(buildEnv({ dshLocale: 'zh' }).command.label(), '切换终端')
+  assert.equal(buildEnv({ dshLocale: 'en' }).command.label(), 'Toggle terminal')
+})
+
+test('language: a manual override wins over the DSH locale', () => {
+  assert.equal(buildEnv({ language: 'en', dshLocale: 'zh' }).command.label(), 'Toggle terminal')
+  assert.equal(buildEnv({ language: 'zh', dshLocale: 'en' }).command.label(), '切换终端')
+})
+
+test('language: an unsupported DSH locale falls back to English', () => {
+  assert.equal(buildEnv({ dshLocale: 'ja' }).command.label(), 'Toggle terminal')
+})
+
+test('language: changing the preference re-registers dictionaries and updates the label', () => {
+  const env = buildEnv({ dshLocale: 'zh' })
+  assert.equal(env.localeRegisterCalls(), 1)
+  assert.equal(env.command.label(), '切换终端')
+  env.setLanguage('en')
+  assert.equal(env.localeRegisterCalls(), 2, 're-registered to refresh locale-bound outlets')
+  assert.equal(env.command.label(), 'Toggle terminal')
+  env.setLanguage('auto')
+  assert.equal(env.command.label(), '切换终端')
+})
+
+function findAll(node, type) {
+  const found = []
+  const walk = (candidate) => {
+    if (!candidate || typeof candidate !== 'object') return
+    if (candidate.type === type) found.push(candidate)
+    for (const child of candidate.children || []) walk(child)
+  }
+  walk(node)
+  return found
+}
+
+function pageProps(env, over = {}) {
+  return {
+    view: 'page',
+    form: { state: { status: 'ready', writable: true, revision: 0, value: {} }, mutate: async () => true },
+    t: key => 'dsh:' + key,
+    translate: env.configPage.options.inject().translate,
+    useLocale: () => 0,
+    ...over,
+  }
+}
+
+test('config page: declares its key, namespace and an override-aware translator', () => {
+  const env = buildEnv({ language: 'en', dshLocale: 'zh' })
+  const { options } = env.configPage
+  assert.equal(options.name, 'plugins.row.config')
+  assert.equal(options.key, '@konata9/dsh-terminal-toggle#terminal-toggle')
+  assert.equal(options.locale, 'konata9TerminalToggle')
+  assert.equal(options.inject().translate('save'), 'Save', 'manual override reaches the page')
+  assert.equal(options.inject().translate('save', undefined), 'Save')
+})
+
+test('config page: the language row offers follow-DSH, Chinese and English', () => {
+  const env = buildEnv()
+  const selects = findAll(env.configPage.component(pageProps(env)), 'select')
+  assert.equal(selects.length, 2, 'position and language selects')
+  assert.equal(selects[1].props.value, 'auto')
+  assert.deepEqual(selects[1].children.map(option => option.props.value), ['auto', 'zh', 'en'])
+})
+
+test('config page: a saved English override renders English copy', () => {
+  const env = buildEnv({ language: 'en', dshLocale: 'zh' })
+  const props = pageProps(env)
+  props.form.state.value = { language: 'en' }
+  const save = findAll(env.configPage.component(props), 'button')[0]
+  assert.equal(save.children[0], 'Save')
+})
+
+test('config page: without an injected face it falls back to the namespace translate', () => {
+  const env = buildEnv({ dshLocale: 'en' })
+  const props = pageProps(env)
+  delete props.translate
+  const save = findAll(env.configPage.component(props), 'button')[0]
+  assert.equal(save.children[0], 'dsh:save')
 })
 
 test('registers complete English and Chinese dictionaries', () => {

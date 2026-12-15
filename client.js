@@ -39,6 +39,11 @@ window.__ModuleLoader__.load({
         loading: 'Loading configuration…',
         unavailable: 'Configuration is not available in this profile.',
         readonly: 'This profile does not accept configuration writes.',
+        languageLabel: 'Language',
+        languageAuto: 'Follow DSH',
+        languageZh: '中文',
+        languageEn: 'English',
+        languageHint: 'Follow DSH uses the app language (Settings → General → Language). Pick 中文 or English to override it for this plugin only.',
       },
       zh: {
         command: '切换终端',
@@ -57,6 +62,11 @@ window.__ModuleLoader__.load({
         loading: '正在读取配置…',
         unavailable: '当前配置无法编辑。',
         readonly: '当前配置不接受写入。',
+        languageLabel: '语言',
+        languageAuto: '跟随 DSH',
+        languageZh: '中文',
+        languageEn: 'English',
+        languageHint: '跟随 DSH 使用应用语言（设置 → 通用 → 语言）。选择中文或 English 可单独覆盖本插件的界面语言。',
       },
     }
 
@@ -532,28 +542,38 @@ window.__ModuleLoader__.load({
     function ConfigPage(props) {
       const view = props.view
       const form = props.form
-      const t = props.t
+      // The injected face carries this plugin's own translator, which honors the
+      // Language override; the namespace-bound `t` is the fallback when a
+      // composition injects no face.
+      const t = props.translate || props.t
+      props.useLocale(snapshot => snapshot.revision)
       const state = form && form.state
       const value = state && state.value ? state.value : {}
       const acceptedPosition = value.position === 'bottom' ? 'bottom' : 'right'
       const acceptedPrewarm = !!value.prewarm
+      const acceptedLanguage = value.language === 'zh' || value.language === 'en' ? value.language : 'auto'
       const positionState = React.useState(acceptedPosition)
       const draftPosition = positionState[0]
       const setDraftPosition = positionState[1]
       const prewarmState = React.useState(acceptedPrewarm)
       const draftPrewarm = prewarmState[0]
       const setDraftPrewarm = prewarmState[1]
+      const languageState = React.useState(acceptedLanguage)
+      const draftLanguage = languageState[0]
+      const setDraftLanguage = languageState[1]
       const statusState = React.useState('idle')
       const status = statusState[0]
       const setStatus = statusState[1]
       React.useEffect(function () { setDraftPosition(acceptedPosition) }, [acceptedPosition])
       React.useEffect(function () { setDraftPrewarm(acceptedPrewarm) }, [acceptedPrewarm])
+      React.useEffect(function () { setDraftLanguage(acceptedLanguage) }, [acceptedLanguage])
       if (view === 'summary') return React.createElement('span', null, t('summary'))
       const wrap = { display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--dsw-alias-label-primary)' }
       if (!state || state.status === 'loading') return React.createElement('p', { style: wrap }, t('loading'))
       if (state.status === 'unavailable') return React.createElement('p', { style: wrap }, t('unavailable'))
       const locked = !state.writable || status === 'saving'
       const changed = draftPosition !== acceptedPosition || draftPrewarm !== acceptedPrewarm
+        || draftLanguage !== acceptedLanguage
       function submit(ops) {
         setStatus('saving')
         Promise.resolve(form.mutate(ops, state.revision))
@@ -564,10 +584,11 @@ window.__ModuleLoader__.load({
         const ops = []
         if (draftPosition !== acceptedPosition) ops.push({ op: 'set', path: ['position'], value: draftPosition })
         if (draftPrewarm !== acceptedPrewarm) ops.push({ op: 'set', path: ['prewarm'], value: draftPrewarm })
+        if (draftLanguage !== acceptedLanguage) ops.push({ op: 'set', path: ['language'], value: draftLanguage })
         if (ops.length > 0) submit(ops)
       }
       function reset() {
-        submit([{ op: 'unset', path: ['position'] }, { op: 'unset', path: ['prewarm'] }])
+        submit([{ op: 'unset', path: ['position'] }, { op: 'unset', path: ['prewarm'] }, { op: 'unset', path: ['language'] }])
       }
       const labelStyle = { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' }
       const selectStyle = {
@@ -603,6 +624,18 @@ window.__ModuleLoader__.load({
             React.createElement('option', { value: 'bottom' }, t('positionBottom')),
           ),
         ),
+        React.createElement('label', { style: labelStyle },
+          React.createElement('span', null, t('languageLabel')),
+          React.createElement('select', {
+            style: selectStyle, value: draftLanguage, disabled: locked,
+            onChange: function (event) { setDraftLanguage(event.target.value); setStatus('idle') },
+          },
+            React.createElement('option', { value: 'auto' }, t('languageAuto')),
+            React.createElement('option', { value: 'zh' }, t('languageZh')),
+            React.createElement('option', { value: 'en' }, t('languageEn')),
+          ),
+        ),
+        React.createElement('p', { style: hintStyle }, t('languageHint')),
         React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
           React.createElement('label', { style: checkStyle },
             React.createElement('input', {
@@ -633,7 +666,24 @@ window.__ModuleLoader__.load({
     return {
       inject: ['locale', 'shortcuts', 'sidebarRight', 'slots', 'remote', 'remote.terminal', 'webTerminals', 'timer'],
       apply(ctx, config) {
-        const t = ctx.locale.bind(namespace)
+        const languageOf = () => {
+          const ref = config && config.language
+          const value = ref && typeof ref.get === 'function' ? ref.get() : undefined
+          return value === 'zh' || value === 'en' ? value : 'auto'
+        }
+        const effectiveLocale = () => {
+          const language = languageOf()
+          if (language !== 'auto') return language
+          const active = ctx.locale.getSnapshot().active
+          return typeof active === 'string' ? active : 'en'
+        }
+        const t = (key) => {
+          const locale = effectiveLocale()
+          const primary = dictionaries[locale] || dictionaries[String(locale).split('-')[0]]
+          if (primary && primary[key] !== undefined) return primary[key]
+          if (dictionaries.en[key] !== undefined) return dictionaries.en[key]
+          return key
+        }
         const sidebar = ctx.sidebarRight
         const bottomState = new Map()
         const prewarmed = new Map()
@@ -642,7 +692,15 @@ window.__ModuleLoader__.load({
         const timer = ctx.timer
         const concealState = createConcealState(sidebar, () => positionOf(config) === 'bottom')
 
-        ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'terminal-toggle: copy')
+        ctx.effect(() => {
+          let unregister = ctx.locale.register(namespace, dictionaries)
+          const ref = config && config.language
+          const off = ref && typeof ref.subscribe === 'function' ? ref.subscribe(() => {
+            unregister()
+            unregister = ctx.locale.register(namespace, dictionaries)
+          }) : undefined
+          return () => { if (off) off(); unregister() }
+        }, 'terminal-toggle: copy')
 
         ctx.effect(() => concealState.watch(), 'terminal-toggle: concealment')
 
@@ -809,6 +867,7 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config', key: rowKey, locale: namespace,
+          inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
         }, ConfigPage)), 'terminal-toggle: config page')
 
         ctx.effect(() => () => { lifetime.abort() }, 'terminal-toggle: lifetime')
