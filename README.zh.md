@@ -23,8 +23,10 @@ shell 继续运行。
 从 GitHub 安装（无构建脚本，无需授权构建）：
 
 ```sh
-dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle#v0.1.0
+dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle
 ```
+
+发布 tag 后可以改用 `#v0.1.0` 固定版本。
 
 或从本地目录安装：
 
@@ -51,6 +53,9 @@ dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
     language: auto     # auto | zh | en
 ```
 
+profile 中的补丁会整段替换该行的 `config`，需要保留的字段要一并写出；只写
+`position` 时 `prewarm` 会回到默认值。
+
 ## 性能
 
 首次打开在三个方面比 DSH 原生流程更快：
@@ -67,9 +72,8 @@ xterm 渲染器的懒加载与 shell 进程本身仍是 DSH 的成本，所以�
 
 若要单独覆盖本插件的语言，打开 **插件 → dsh-terminal-toggle → 配置 → 语言**，选择 **跟随 DSH**、**中文** 或 **English**，然后 **保存**。命令名称与配置页即时生效，无需重启。
 
-插件列表里显示的名称为 `dsh-terminal-toggle`、描述为英文，且不随界面语言变化：包内只提供
-英文元数据（`locale/en.json`），与其他插件的惯例一致，因此无论 DSH 界面语言是什么，列表
-读起来都是统一的。
+插件列表里显示的名称为 `dsh-terminal-toggle`。包内提供英文（`locale/en.json`）与中文
+（`locale/zh.json`）元数据；其他 DSH 界面语言回退到英文。
 
 ## 修改快捷键
 
@@ -89,9 +93,12 @@ Web 端该命令默认无快捷键（浏览器不允许 `Mod+J`），可手动�
   不响应 resize 的程序可能要等 shell 重绘或手动滚动一下。底部模式新建的终端按面板尺寸创建。
 - 有多个终端标签时，优先上次活动的那个，否则取第一个；不轮换。
 - 预热会在当前会话保留一个隐藏 shell，占用一个终端名额；若在使用前刷新页面，由 DSH 的空闲回收处理。
-- 插件依赖 DSH 客户端服务（`ctx.shortcuts`、`ctx.sidebarRight`）与 `plugins.row.config`
-  插槽，均为内部 API。`engines.dsh` 锁定为 `^0.3.0-rc.2`；更新的 DSH 可能拒绝加载，
-  需核对后放宽范围。
+- 插件依赖 DSH 客户端服务（`ctx.shortcuts`、`ctx.sidebarRight`、`ctx.webTerminals`、
+  terminal Remote）与 `plugins.row.config` 插槽，均为内部 API。`engines.dsh` 锁定为
+  `^0.3.0-rc.2`；更新的 DSH 可能拒绝加载，需核对后放宽范围。
+- 底部面板的"原地隐藏"依赖 dockkit 浮窗的 DOM 标记（`[data-dockkit-float]` 与标签标题上的
+  `[data-sidebar-right-tab]`），以及写入该面板的内联样式。这些属于 DSH 内部实现；若 DSH
+  更新后改变它们，隐藏会失效，需要同步更新本插件。
 
 ## 兼容性
 

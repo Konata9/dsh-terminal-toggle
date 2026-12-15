@@ -25,8 +25,10 @@ press. The shell keeps running while hidden.
 From GitHub (no build scripts, no build authorization needed):
 
 ```sh
-dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle#v0.1.0
+dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle
 ```
+
+Pin a release with `#v0.1.0` once that tag exists on the repository.
 
 Or from a local checkout:
 
@@ -54,6 +56,9 @@ restart. You can also set it in your profile's `cordis.patch.yml`:
     prewarm: true      # default false
     language: auto     # auto | zh | en
 ```
+
+A profile patch replaces the row's `config` wholesale, so restate every field
+you want to keep; a patch with only `position` leaves `prewarm` at its default.
 
 ## Performance
 
@@ -85,10 +90,9 @@ To override the language for this plugin only, open **Plugins → dsh-terminal-t
 Configure → Language** and pick **Follow DSH**, **中文**, or **English**, then
 **Save**. The command label and the Configure page update live, with no restart.
 
-The name this plugin shows in the Plugins list is `dsh-terminal-toggle`, with an
-English description, in every language: the package ships English locale metadata
-only (`locale/en.json`), the same convention the other plugins follow, so the list
-reads uniformly whatever DSH's UI language is.
+The name this plugin shows in the Plugins list is `dsh-terminal-toggle`. The
+package ships display metadata in English (`locale/en.json`) and Chinese
+(`locale/zh.json`); other DSH UI languages fall back to English.
 
 ## Rebind the key
 
@@ -117,9 +121,14 @@ allow `Mod+J`); bind an allowed combination there manually.
 - Prewarm keeps one hidden shell for the session on screen. It uses one of the
   session's terminal slots and is left to DSH's idle reclamation if the page is
   reloaded before it is used.
-- The plugin relies on DSH client services (`ctx.shortcuts`, `ctx.sidebarRight`) and
-  the `plugins.row.config` slot, which are internal APIs. `engines.dsh` pins it to
-  `^0.3.0-rc.2`; a newer DSH may refuse it until the range is reviewed.
+- The plugin relies on DSH client services (`ctx.shortcuts`, `ctx.sidebarRight`,
+  `ctx.webTerminals`, the terminal Remote) and the `plugins.row.config` slot, which
+  are internal APIs. `engines.dsh` pins it to `^0.3.0-rc.2`; a newer DSH may refuse
+  it until the range is reviewed.
+- Hiding the bottom panel in place relies on dockkit's floating-pane DOM markers
+  (`[data-dockkit-float]` and the tab title's `[data-sidebar-right-tab]`) and on
+  inline styles written to that pane. These are internal to DSH; a DSH update that
+  changes them would break hiding until this plugin is updated.
 
 ## Compatibility
 

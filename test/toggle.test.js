@@ -29,13 +29,12 @@ globalThis.window = {
 globalThis.localStorage = {
   getItem(key) { return storage.has(key) ? storage.get(key) : null },
   setItem(key, value) { storage.set(key, String(value)) },
-  removeItem(key) { storage.delete(key) },
 }
 globalThis.document = {
   activeElement: null,
   documentElement: {},
   querySelector(selector) {
-    const match = /\[data-dockkit-tab="([^"]*)"\]/.exec(selector)
+    const match = /\[data-(?:dockkit-tab|sidebar-right-tab)="([^"]*)"\]/.exec(selector)
     const tabId = match && match[1]
     const entry = tabId && floatRegistry.get(tabId)
     if (!entry) return null
@@ -43,10 +42,44 @@ globalThis.document = {
   },
 }
 
+let hookStates = []
+let hookCursor = 0
+let pendingEffects = []
+let pageComponent = null
+let pagePropsCurrent = null
+let pageTree = null
+
+function rerender() {
+  if (pageComponent === null) return
+  hookCursor = 0
+  pendingEffects = []
+  pageTree = pageComponent(pagePropsCurrent)
+  hookCursor = 0
+  for (const setup of pendingEffects.splice(0)) setup()
+}
+
 const fakeReact = {
   createElement: (type, props, ...children) => ({ type, props, children }),
-  useState: (init) => [init, () => {}],
-  useEffect: () => {},
+  useState(initial) {
+    const index = hookCursor++
+    if (!Object.hasOwn(hookStates, index)) hookStates[index] = initial
+    const set = (next) => {
+      const value = typeof next === 'function' ? next(hookStates[index]) : next
+      if (Object.is(hookStates[index], value)) return
+      hookStates[index] = value
+      rerender()
+    }
+    return [hookStates[index], set]
+  },
+  useEffect(setup, deps) {
+    const index = hookCursor++
+    const previous = hookStates[index]
+    const changed = previous === undefined || deps === undefined
+      || deps.length !== previous.length || deps.some((value, i) => !Object.is(value, previous[i]))
+    if (!changed) return
+    hookStates[index] = deps
+    pendingEffects.push(setup)
+  },
 }
 
 await import(pathToFileURL(path.resolve(import.meta.dirname, '../client.js')).href)
@@ -95,6 +128,7 @@ function buildEnv(opts = {}) {
   reduceMotion = !!opts.reduceMotion
   const tabs = (opts.tabs || []).map(tab => ({ ...tab }))
   const hostTerminals = []
+  const bindCalls = []
   const remoteCalls = { environment: 0, create: [], close: [], shells: 0, recover: [] }
   const timers = []
   const state = {
@@ -128,7 +162,8 @@ function buildEnv(opts = {}) {
     focus(id) { state.activeId = id; state.calls.push('focus:' + id) },
     openTab(kind, options = {}) {
       state.counter += 1
-      const tab = { id: 'tab' + state.counter, kind, params: options.params, options }
+      const id = 'tab' + state.counter
+      const tab = { id, kind, contentId: 'c-' + id, params: options.params, options }
       tabs.push(tab)
       state.activeId = tab.id
       state.expanded = true
@@ -138,7 +173,8 @@ function buildEnv(opts = {}) {
     },
     openTabFromTarget(kind) {
       state.counter += 1
-      const tab = { id: 'tab' + state.counter, kind }
+      const id = 'tab' + state.counter
+      const tab = { id, kind, contentId: 'c-' + id }
       tabs.push(tab)
       state.activeId = tab.id
       state.expanded = true
@@ -205,6 +241,9 @@ function buildEnv(opts = {}) {
       remoteCalls.recover.push(!!refresh)
       return hostTerminals.map(info => ({ ...info }))
     },
+    bind(sessionId, contentId, id) {
+      bindCalls.push({ sessionId, contentId, id })
+    },
   }
   const config = {
     position: {
@@ -237,9 +276,7 @@ function buildEnv(opts = {}) {
       },
     },
     locale: {
-      bind: () => (key) => key,
       getSnapshot: () => ({ active: dshLocale, revision: localeRevision, locales: [] }),
-      subscribe: () => () => {},
       register: (_namespace, dicts) => {
         dictionaries = dicts
         localeRegisterCalls += 1
@@ -256,8 +293,9 @@ function buildEnv(opts = {}) {
   }
   plugin.apply(ctx, config)
   return {
-    command, sidebar, state, tabs, config, cleanups, dictionaries, remoteCalls, hostTerminals, timers,
+    command, sidebar, state, tabs, config, cleanups, dictionaries, remoteCalls, hostTerminals, bindCalls, timers,
     frames,
+    listeners: { position: positionListeners, prewarm: prewarmListeners, language: languageListeners, mounted: mountedListeners, openTabs: openTabsListeners },
     configPage,
     setPosition(next) { position = next; notify(positionListeners) },
     setPrewarm(next) { prewarmValue = next; notify(prewarmListeners) },
@@ -431,6 +469,21 @@ test('bottom: remembers the panel rectangle when the terminal is docked again', 
   assert.notDeepEqual(first, rect)
 })
 
+test('bottom: a rectangle recorded before the window shrank is replaced, not reused', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], position: 'bottom' })
+  await env.run() // float at the 800px-height default
+  const entry = floatRegistry.get('t1')
+  const rect = { x: 0, y: 520, width: 1200, height: 280 }
+  entry.rect = rect
+  entry.element = makeFloatElement(entry.paneId, rect)
+  globalThis.window.innerHeight = 300
+  await env.run() // hide: the stale rectangle is below the new viewport
+  globalThis.window.innerHeight = 800
+  floatRegistry.delete('t1') // dock it by hand
+  await env.run() // show: re-float with the rectangle recorded at 300px
+  assert.deepEqual(floatRegistry.get('t1').rect, { x: 0, y: 140, width: 1200, height: 160 })
+})
+
 test('switching position back to right reveals and docks a floated terminal', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, position: 'bottom' })
   await env.run() // float
@@ -509,6 +562,39 @@ test('prewarm closes when disabled or when a terminal tab appears', async () => 
   assert.equal(env2.hostTerminals.length, 0)
 })
 
+test('prewarm: a toggle adopts a terminal whose create is still in flight', async () => {
+  const env = buildEnv({ tabs: [], prewarm: true, mounted: 's1' })
+  env.fireTimer()
+  await env.run() // the toggle lands before the prewarm create settles
+  await flush()
+  assert.equal(env.remoteCalls.create.length, 1, 'no second terminal is created')
+  assert.equal(env.remoteCalls.close.length, 0, 'the prewarmed terminal is kept')
+  assert.equal(env.hostTerminals.length, 1)
+  assert.equal(env.tabs.length, 1)
+  assert.deepEqual(env.tabs[0].options.params, { terminalId: env.remoteCalls.create[0].id })
+})
+
+test('right: the opened terminal tab is bound to its terminal', async () => {
+  const env = buildEnv({ tabs: [], expanded: false })
+  await env.run()
+  assert.equal(env.bindCalls.length, 1)
+  assert.deepEqual(env.bindCalls[0], {
+    sessionId: 's1', contentId: env.tabs[0].contentId, id: env.remoteCalls.create[0].id,
+  })
+})
+
+test('dispose releases every layout subscription', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], position: 'bottom' })
+  await env.run()
+  assert.ok(env.listeners.position.size > 0)
+  assert.ok(env.listeners.mounted.size > 0)
+  assert.ok(env.listeners.openTabs.size > 0)
+  for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
+  assert.equal(env.listeners.position.size, 0)
+  assert.equal(env.listeners.mounted.size, 0)
+  assert.equal(env.listeners.openTabs.size, 0)
+})
+
 test('dispose reveals concealed panels and clears state', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], position: 'bottom' })
   await env.run()
@@ -549,6 +635,10 @@ function findAll(node, type) {
   const found = []
   const walk = (candidate) => {
     if (!candidate || typeof candidate !== 'object') return
+    if (typeof candidate.type === 'function') {
+      walk(candidate.type(candidate.props))
+      return
+    }
     if (candidate.type === type) found.push(candidate)
     for (const child of candidate.children || []) walk(child)
   }
@@ -567,6 +657,24 @@ function pageProps(env, over = {}) {
   }
 }
 
+/** Render ConfigPage with working hooks; later setState calls rerender it. */
+function mountPage(env, over = {}) {
+  pageComponent = env.configPage.component
+  pagePropsCurrent = pageProps(env, over)
+  hookStates = []
+  hookCursor = 0
+  pendingEffects = []
+  pageTree = pageComponent(pagePropsCurrent)
+  hookCursor = 0
+  for (const setup of pendingEffects.splice(0)) setup()
+  return pageTree
+}
+
+function statusText() {
+  const status = findAll(pageTree, 'span').find(node => node.props && node.props.role === 'status')
+  return status ? status.children[0] : undefined
+}
+
 test('config page: declares its key, namespace and an override-aware translator', () => {
   const env = buildEnv({ language: 'en', dshLocale: 'zh' })
   const { options } = env.configPage
@@ -579,7 +687,8 @@ test('config page: declares its key, namespace and an override-aware translator'
 
 test('config page: the language row offers follow-DSH, Chinese and English', () => {
   const env = buildEnv()
-  const selects = findAll(env.configPage.component(pageProps(env)), 'select')
+  mountPage(env)
+  const selects = findAll(pageTree, 'select')
   assert.equal(selects.length, 2, 'position and language selects')
   assert.equal(selects[1].props.value, 'auto')
   assert.deepEqual(selects[1].children.map(option => option.props.value), ['auto', 'zh', 'en'])
@@ -587,18 +696,63 @@ test('config page: the language row offers follow-DSH, Chinese and English', () 
 
 test('config page: a saved English override renders English copy', () => {
   const env = buildEnv({ language: 'en', dshLocale: 'zh' })
-  const props = pageProps(env)
-  props.form.state.value = { language: 'en' }
-  const save = findAll(env.configPage.component(props), 'button')[0]
+  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 0, value: { language: 'en' } }, mutate: async () => true } })
+  const save = findAll(pageTree, 'button')[0]
   assert.equal(save.children[0], 'Save')
 })
 
 test('config page: without an injected face it falls back to the namespace translate', () => {
   const env = buildEnv({ dshLocale: 'en' })
-  const props = pageProps(env)
-  delete props.translate
-  const save = findAll(env.configPage.component(props), 'button')[0]
+  mountPage(env, { translate: undefined })
+  const save = findAll(pageTree, 'button')[0]
   assert.equal(save.children[0], 'dsh:save')
+})
+
+test('config page: save sends only the changed field with the revision it read', async () => {
+  const env = buildEnv({ language: 'en' })
+  const calls = []
+  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 3, value: {} }, mutate: async (ops, revision) => { calls.push({ ops, revision }); return true } } })
+  assert.equal(findAll(pageTree, 'button')[0].props.disabled, true, 'an unchanged form cannot save')
+  findAll(pageTree, 'select')[0].props.onChange({ target: { value: 'bottom' } })
+  assert.equal(findAll(pageTree, 'button')[0].props.disabled, false)
+  findAll(pageTree, 'button')[0].props.onClick()
+  await flush()
+  assert.deepEqual(calls, [{ revision: 3, ops: [{ op: 'set', path: ['position'], value: 'bottom' }] }])
+  assert.equal(statusText(), 'Saved')
+})
+
+test('config page: restore default clears every field through one mutate call', async () => {
+  const env = buildEnv({ language: 'en' })
+  const calls = []
+  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 7, value: {} }, mutate: async (ops, revision) => { calls.push({ ops, revision }); return true } } })
+  findAll(pageTree, 'button')[1].props.onClick()
+  await flush()
+  assert.deepEqual(calls, [{
+    revision: 7,
+    ops: [
+      { op: 'unset', path: ['position'] },
+      { op: 'unset', path: ['prewarm'] },
+      { op: 'unset', path: ['language'] },
+    ],
+  }])
+})
+
+test('config page: a refused save reports failure and unlocks the form', async () => {
+  const env = buildEnv({ language: 'en' })
+  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate: async () => false } })
+  findAll(pageTree, 'button')[1].props.onClick()
+  await flush()
+  assert.equal(statusText(), 'Save failed. Try again.')
+  assert.equal(findAll(pageTree, 'button')[1].props.disabled, false, 'the form unlocks after a refusal')
+})
+
+test('config page: a synchronous mutate throw still reports failure and unlocks', async () => {
+  const env = buildEnv({ language: 'en' })
+  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate: () => { throw new Error('boom') } } })
+  findAll(pageTree, 'button')[1].props.onClick()
+  await flush()
+  assert.equal(statusText(), 'Save failed. Try again.')
+  assert.equal(findAll(pageTree, 'button')[1].props.disabled, false)
 })
 
 test('registers complete English and Chinese dictionaries', () => {
@@ -614,4 +768,5 @@ test('registers complete English and Chinese dictionaries', () => {
     assert.equal(typeof dicts.en[key], 'string', 'en has ' + key)
     assert.equal(typeof dicts.zh[key], 'string', 'zh has ' + key)
   }
+  assert.deepEqual([...used].sort(), Object.keys(dicts.en).sort(), 'every declared key is used and every used key is declared')
 })
