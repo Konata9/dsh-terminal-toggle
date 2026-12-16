@@ -22,8 +22,6 @@ window.__ModuleLoader__.load({
     const ANIMATION_TIMEOUT_MS = 260
     const DEFAULT_WIDTH = 1280
     const DEFAULT_HEIGHT = 800
-    const DEFAULT_COLS = 80
-    const DEFAULT_ROWS = 24
     const DEFAULT_FONT_SIZE = 13
     /** xterm's default cell: 1.5em line height, 0.75em column width. Overstated on purpose. */
     const ROW_HEIGHT_PER_PX = 1.5
@@ -96,16 +94,13 @@ window.__ModuleLoader__.load({
     /** A terminal identity the Host accepts ([\w-]{1,128}). */
     function randomId() {
       const c = globalThis.crypto
-      if (c && typeof c.randomUUID === 'function') return c.randomUUID()
-      if (c && typeof c.getRandomValues === 'function') {
-        const bytes = new Uint8Array(16)
-        c.getRandomValues(bytes)
-        bytes[6] = (bytes[6] & 0x0f) | 0x40
-        bytes[8] = (bytes[8] & 0x3f) | 0x80
-        const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-        return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
-      }
-      return 'term-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+      if (typeof c.randomUUID === 'function') return c.randomUUID()
+      // `randomUUID` needs a secure context; a LAN http page still has getRandomValues.
+      const bytes = c.getRandomValues(new Uint8Array(16))
+      bytes[6] = (bytes[6] & 0x0f) | 0x40
+      bytes[8] = (bytes[8] & 0x3f) | 0x80
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+      return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
     }
 
     function clamp(value, min, max) {
@@ -136,6 +131,11 @@ window.__ModuleLoader__.load({
       } catch (_columnUnavailable) { return undefined }
     }
 
+    /** A measured rectangle re-anchored to the conversation column. */
+    function inColumn(rect, column) {
+      return { x: column.x, y: rect.y, width: column.width, height: rect.height }
+    }
+
     /**
      * Bottom-anchored rectangle across the conversation column. Width always
      * follows the column; a remembered rectangle only contributes its vertical
@@ -148,12 +148,7 @@ window.__ModuleLoader__.load({
       const y = cached && cached.height > 0
         ? clamp(cached.y, 0, Math.max(0, height - boxHeight))
         : Math.max(0, height - boxHeight)
-      return { x: column.x, y, width: column.width, height: boxHeight }
-    }
-
-    /** A measured rectangle re-anchored to the conversation column. */
-    function inColumn(rect, column) {
-      return { x: column.x, y: rect.y, width: column.width, height: rect.height }
+      return inColumn({ y, height: boxHeight }, column)
     }
 
     /**
@@ -353,7 +348,6 @@ window.__ModuleLoader__.load({
         delete stored[sessionId]
         persist()
       }
-      const entries = () => Object.entries(stored)
       /** Re-hide panels that are still in the layout but lost their concealment. */
       const enforce = () => {
         if (Object.keys(stored).length === 0) return
@@ -403,7 +397,7 @@ window.__ModuleLoader__.load({
           persist()
         }
       }
-      return { remember, forget, entries, watch }
+      return { remember, forget, watch }
     }
 
     /**
@@ -487,9 +481,7 @@ window.__ModuleLoader__.load({
         environment = result.value
       } catch (_environmentFailed) { return undefined }
       const fontSize = terminalFontSize(ctx)
-      const size = rect
-        ? gridFor(rect, fontSize, environment.maxCols, environment.maxRows)
-        : { cols: Math.min(DEFAULT_COLS, environment.maxCols), rows: Math.min(DEFAULT_ROWS, environment.maxRows) }
+      const size = gridFor(rect, fontSize, environment.maxCols, environment.maxRows)
       const id = randomId()
       const attempt = async (shellPath) => {
         const request = { id, cols: size.cols, rows: size.rows }
@@ -508,6 +500,21 @@ window.__ModuleLoader__.load({
       return created ? id : undefined
     }
 
+    /** The terminal tab an open added, found by diffing the Session's tabs around it. */
+    function newTerminalTab(sidebar, sessionId, before) {
+      return sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
+    }
+
+    /** The Session's open terminal tabs, in strip order. */
+    function terminalTabsOf(sidebar, sessionId) {
+      return sidebar.tabsIn(sessionId).filter(tab => tab.kind === TERMINAL)
+    }
+
+    /** Remember a panel's rectangle for the next open; `column` re-anchors it. */
+    function rememberPanel(context, sessionId, tabId, rect, column) {
+      context.bottomState.set(sessionId, { tabId, rect: column === undefined ? rect : inColumn(rect, column) })
+    }
+
     /**
      * Open a terminal tab bound to an existing terminal identity; returns its
      * tab. The explicit bind mirrors the built-in Agent-terminal flow so the
@@ -516,9 +523,8 @@ window.__ModuleLoader__.load({
      */
     function openTerminalTab(ctx, sidebar, sessionId, terminalId) {
       const before = new Set(sidebar.tabsIn(sessionId).map(tab => tab.id))
-      const options = { params: { terminalId } }
-      sidebar.openTab(TERMINAL, options)
-      const tab = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
+      sidebar.openTab(TERMINAL, { params: { terminalId } })
+      const tab = newTerminalTab(sidebar, sessionId, before)
       const terminals = ctx.webTerminals
       if (tab !== undefined && terminals && typeof terminals.bind === 'function') {
         try { terminals.bind(sessionId, tab.contentId, terminalId) } catch (_bindFailed) { /* the body binds on mount */ }
@@ -527,9 +533,8 @@ window.__ModuleLoader__.load({
     }
 
     /** Ensure a terminal tab exists for this session, creating the PTY at the target size. */
-    async function ensureTerminalTab(context, sessionId, options = {}) {
+    async function ensureTerminalTab(context, sessionId, rect) {
       const { ctx, sidebar, takePrewarmed, signal } = context
-      const { rect = null } = options
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
         if (await terminalListed(ctx, sessionId, id) === false) id = undefined
@@ -556,9 +561,9 @@ window.__ModuleLoader__.load({
      * effect, so a column the person had collapsed is collapsed again here.
      */
     function floatAndRemember(context, sessionId, tabId, rect, wasExpanded) {
-      const { sidebar, bottomState, concealState } = context
+      const { sidebar, concealState } = context
       sidebar.float(tabId, rect)
-      bottomState.set(sessionId, { tabId, rect })
+      rememberPanel(context, sessionId, tabId, rect)
       concealState.forget(sessionId)
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
       whenFloated(tabId, (element) => panel.removeChrome(element))
@@ -590,7 +595,7 @@ window.__ModuleLoader__.load({
       const sessionId = target.sessionId
       const wasExpanded = sidebar.isExpanded()
       const recorded = bottomState.get(sessionId)
-      const terminals = await liveTerminalTabs(ctx, sessionId, sidebar.tabsIn(sessionId).filter(tab => tab.kind === TERMINAL))
+      const terminals = await liveTerminalTabs(ctx, sessionId, terminalTabsOf(sidebar, sessionId))
       let tab = recorded ? terminals.find(candidate => candidate.id === recorded.tabId) : undefined
       if (!tab) {
         const active = sidebar.active()
@@ -610,13 +615,13 @@ window.__ModuleLoader__.load({
             panel.resize(floated.element, column)
             panel.removeChrome(floated.element)
             concealState.forget(sessionId)
-            bottomState.set(sessionId, { tabId: tab.id, rect: inColumn(cached || saneRect(floated.rect, width, height) || rect, column) })
+            rememberPanel(context, sessionId, tab.id, cached || saneRect(floated.rect, width, height) || rect, column)
             await animatePanel(floated.element, false)
             panel.focus(floated.element)
             return
           }
           const live = saneRect(floated.rect, width, height) || cached || rect
-          bottomState.set(sessionId, { tabId: tab.id, rect: inColumn(live, column) })
+          rememberPanel(context, sessionId, tab.id, live, column)
           const animation = await animatePanel(floated.element, true)
           panel.hide(floated.element)
           if (animation && typeof animation.cancel === 'function') animation.cancel()
@@ -627,11 +632,11 @@ window.__ModuleLoader__.load({
         floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
         return
       }
-      const created = await ensureTerminalTab(context, sessionId, { rect })
+      const created = await ensureTerminalTab(context, sessionId, rect)
       if (created === undefined) {
         const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
         sidebar.openTabFromTarget(TERMINAL, target)
-        const fallback = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
+        const fallback = newTerminalTab(sidebar, sessionId, before)
         if (fallback === undefined) return
         floatAndRemember(context, sessionId, fallback.id, rect, wasExpanded)
         return
@@ -681,7 +686,7 @@ window.__ModuleLoader__.load({
             if (!enabled || sessionId !== onScreen) cancelEntry(sessionId)
           }
           if (!enabled || onScreen === undefined) return
-          if (sidebar.tabsIn(onScreen).some(tab => tab.kind === TERMINAL)) {
+          if (terminalTabsOf(sidebar, onScreen).length > 0) {
             cancelEntry(onScreen)
             return
           }
@@ -690,7 +695,7 @@ window.__ModuleLoader__.load({
             cancel = undefined
             if (!prewarmOf(config)) return
             if (mounted.getSnapshot() !== onScreen) return
-            if (sidebar.tabsIn(onScreen).some(tab => tab.kind === TERMINAL)) return
+            if (terminalTabsOf(sidebar, onScreen).length > 0) return
             if (entries.has(onScreen)) return
             const entry = { id: undefined, pending: undefined }
             entries.set(onScreen, entry)
@@ -737,20 +742,10 @@ window.__ModuleLoader__.load({
       const sessionId = target.sessionId
       if (busy.has(sessionId)) return undefined
       busy.add(sessionId)
-      try {
-        if (!sidebar.isTargetCurrent(target)) {
-          busy.delete(sessionId)
-          return undefined
-        }
-        const task = toggleBottom(context, target)
-        return Promise.resolve(task)
-          .catch((error) => { console.error('[terminal-toggle] toggle failed', error) })
-          .finally(() => { busy.delete(sessionId) })
-      } catch (error) {
-        busy.delete(sessionId)
-        console.error('[terminal-toggle] toggle failed', error)
-        return undefined
-      }
+      return Promise.resolve()
+        .then(() => sidebar.isTargetCurrent(target) ? toggleBottom(context, target) : undefined)
+        .catch((error) => { console.error('[terminal-toggle] toggle failed', error) })
+        .finally(() => { busy.delete(sessionId) })
     }
 
     const formStyles = {
@@ -775,6 +770,11 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /** A field's hint line, when it has one. */
+    function Hint(props) {
+      return props.text ? React.createElement('p', { style: formStyles.hint }, props.text) : null
+    }
+
     /** One labeled select row. */
     function SelectField(props) {
       return React.createElement('label', { style: formStyles.label },
@@ -782,7 +782,7 @@ window.__ModuleLoader__.load({
         React.createElement('select', {
           style: formStyles.select, value: props.value, disabled: props.disabled, onChange: props.onChange,
         }, ...props.options.map(option => React.createElement('option', { key: option.value, value: option.value }, option.label))),
-        props.hint ? React.createElement('p', { style: formStyles.hint }, props.hint) : null,
+        React.createElement(Hint, { text: props.hint }),
       )
     }
 
@@ -795,7 +795,7 @@ window.__ModuleLoader__.load({
           }),
           React.createElement('span', null, props.label),
         ),
-        props.hint ? React.createElement('p', { style: formStyles.hint }, props.hint) : null,
+        React.createElement(Hint, { text: props.hint }),
       )
     }
 
@@ -876,7 +876,7 @@ window.__ModuleLoader__.load({
           locked, changed, saveLabel: t('save'), resetLabel: t('reset'),
           onSave: save, onReset: reset, statusText, statusColor,
         }),
-        React.createElement('p', { style: formStyles.hint }, t('panelHint')),
+        React.createElement(Hint, { text: t('panelHint') }),
       )
     }
 
@@ -904,7 +904,6 @@ window.__ModuleLoader__.load({
         const prewarmer = createPrewarmer(ctx, sidebar, config, ctx.timer, lifetime.signal)
         const context = {
           ctx,
-          config,
           sidebar,
           bottomState,
           busy,

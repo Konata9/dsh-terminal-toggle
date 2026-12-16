@@ -56,13 +56,18 @@ let pageComponent = null
 let pagePropsCurrent = null
 let pageTree = null
 
-function rerender() {
-  if (pageComponent === null) return
+/** Render the mounted page component and run the effects it scheduled. */
+function renderPage() {
   hookCursor = 0
   pendingEffects = []
   pageTree = pageComponent(pagePropsCurrent)
   hookCursor = 0
   for (const setup of pendingEffects.splice(0)) setup()
+}
+
+function rerender() {
+  if (pageComponent === null) return
+  renderPage()
 }
 
 const fakeReact = {
@@ -131,6 +136,14 @@ function flush() {
   return new Promise((resolve) => setImmediate(resolve))
 }
 
+/** Give a floated tab a new on-screen box, as a drag or resize would. */
+function movePanel(tabId, rect) {
+  const entry = floatRegistry.get(tabId)
+  entry.rect = rect
+  entry.element = makeFloatElement(entry.paneId, rect)
+  return entry
+}
+
 function buildEnv(opts = {}) {
   floatRegistry.clear()
   animations.length = 0
@@ -157,7 +170,7 @@ function buildEnv(opts = {}) {
       shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
     })
   }
-  const remoteCalls = { environment: 0, create: [], close: [], shells: 0, recover: [], list: 0 }
+  const remoteCalls = { environment: 0, create: [], close: [] }
   const timers = []
   const state = {
     expanded: opts.expanded ?? false,
@@ -185,7 +198,6 @@ function buildEnv(opts = {}) {
     active: () => tabs.find(tab => tab.id === state.activeId),
     isExpanded: () => state.expanded,
     toggleExpanded() { state.expanded = !state.expanded; state.calls.push('toggleExpanded') },
-    focus(id) { state.activeId = id; state.calls.push('focus:' + id) },
     openTab(kind, options = {}) {
       state.counter += 1
       const id = 'tab' + state.counter
@@ -256,12 +268,7 @@ function buildEnv(opts = {}) {
         if (index >= 0) hostTerminals.splice(index, 1)
         return { ok: true, value: undefined }
       },
-      async shells() {
-        remoteCalls.shells += 1
-        return { ok: true, value: [] }
-      },
       async list() {
-        remoteCalls.list += 1
         if (opts.listFails) return { ok: false, error: { message: 'list failed' } }
         return {
           ok: true,
@@ -271,8 +278,7 @@ function buildEnv(opts = {}) {
     },
   }
   const webTerminals = {
-    async recover(sessionId, refresh) {
-      remoteCalls.recover.push(!!refresh)
+    async recover() {
       return hostTerminals.map(info => ({ ...info }))
     },
     bind(sessionId, contentId, id) {
@@ -327,7 +333,7 @@ function buildEnv(opts = {}) {
   }
   plugin.apply(ctx, config)
   return {
-    command, sidebar, state, tabs, config, cleanups, dictionaries, remoteCalls, hostTerminals, bindCalls, timers,
+    command, state, tabs, cleanups, dictionaries, remoteCalls, hostTerminals, bindCalls, timers,
     frames,
     listeners: { prewarm: prewarmListeners, language: languageListeners, mounted: mountedListeners, openTabs: openTabsListeners },
     configPage,
@@ -378,7 +384,7 @@ test('bottom: no terminal creates at the panel grid, floats it, and restores the
   assert.ok(created.rows * 13 * 1.5 <= rect.height - 49, 'created grid fits the panel height')
   assert.ok(created.cols * 13 * 0.75 <= rect.width - 15, 'created grid fits the panel width')
   assert.ok(!env.state.calls.some(call => call.startsWith('openTabFromTarget')))
-  assert.equal(env.remoteCalls.shells, 0)
+  assert.equal(env.remoteCalls.environment, 1, 'one environment probe for the new terminal')
 })
 
 test('bottom: docked terminal floats to the bottom', async () => {
@@ -392,10 +398,7 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: true })
   await env.run() // float the docked terminal; the expanded right column stays as it was
   assert.ok(floatRegistry.has('t1'))
-  const entry = floatRegistry.get('t1')
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  entry.rect = rect
-  entry.element = makeFloatElement(entry.paneId, rect)
+  const entry = movePanel('t1', { x: 0, y: 520, width: 1200, height: 280 })
   animations.length = 0
   globalThis.document.activeElement = { paneId: entry.paneId, blur() { blurCalls.push('blurred') } }
   await env.run() // hide
@@ -441,28 +444,10 @@ test('bottom: reduced motion conceals without animation', async () => {
   assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
 })
 
-test('bottom: remembers the panel rectangle when the terminal is docked again', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false })
-  await env.run()
-  const first = floatRegistry.get('t1').rect
-  const rect = { x: 0, y: 400, width: 1200, height: 400 }
-  const entry = floatRegistry.get('t1')
-  entry.rect = rect
-  entry.element = makeFloatElement(entry.paneId, rect)
-  await env.run() // hide -> caches the live rect
-  floatRegistry.delete('t1') // the person docks the panel back by hand
-  await env.run() // show -> floats again with the remembered rect
-  assert.deepEqual(floatRegistry.get('t1').rect, rect)
-  assert.notDeepEqual(first, rect)
-})
-
 test('bottom: a rectangle recorded before the window shrank is replaced, not reused', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }] })
   await env.run() // float at the 800px-height default
-  const entry = floatRegistry.get('t1')
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  entry.rect = rect
-  entry.element = makeFloatElement(entry.paneId, rect)
+  movePanel('t1', { x: 0, y: 520, width: 1200, height: 280 })
   globalThis.window.innerHeight = 300
   await env.run() // hide: the stale rectangle is below the new viewport
   globalThis.window.innerHeight = 800
@@ -492,10 +477,7 @@ test('bottom: a conversation inside the right column is not the anchor', async (
 test('bottom: a remembered height is kept while the width follows the column', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, column: { left: 260, width: 640 } })
   await env.run() // float
-  const entry = floatRegistry.get('t1')
-  const resized = { x: 260, y: 400, width: 640, height: 400 }
-  entry.rect = resized
-  entry.element = makeFloatElement(entry.paneId, resized)
+  movePanel('t1', { x: 260, y: 400, width: 640, height: 400 })
   await env.run() // hide: records the live rectangle
   floatRegistry.delete('t1') // the person docks the panel back by hand
   await env.run() // show: re-floats
@@ -518,23 +500,17 @@ test('bottom: opening a concealed panel re-applies the current column width', as
   assert.equal(element.style.width, '500px')
 })
 
-test('bottom: a floated panel removes the dock and resize controls', async () => {
-  const env = buildEnv({ tabs: [], expanded: false })
-  await env.run()
-  for (const frame of env.frames.splice(0)) frame() // the pane renders after the float commits
-  const { chrome } = floatRegistry.get(env.tabs[0].id).element
-  assert.equal(chrome.dock.removed, true, 'the dock-back button is gone')
-  assert.equal(chrome.resize.removed, true, 'the corner resize grip is gone')
-})
-
-test('bottom: opening a concealed panel removes the controls again', async () => {
+test('bottom: every open removes the dock and resize controls', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false })
   await env.run() // float
   for (const frame of env.frames.splice(0)) frame()
+  const first = floatRegistry.get('t1').element
+  assert.equal(first.chrome.dock.removed, true, 'the dock-back button is gone after floating')
+  assert.equal(first.chrome.resize.removed, true, 'the corner resize grip is gone after floating')
   await env.run() // conceal
   await env.run() // open
   const { chrome } = floatRegistry.get('t1').element
-  assert.equal(chrome.dock.removed, true)
+  assert.equal(chrome.dock.removed, true, 'the controls are removed again when the panel reopens')
   assert.equal(chrome.resize.removed, true)
 })
 
@@ -756,11 +732,7 @@ function mountPage(env, over = {}) {
   pageComponent = env.configPage.component
   pagePropsCurrent = pageProps(env, over)
   hookStates = []
-  hookCursor = 0
-  pendingEffects = []
-  pageTree = pageComponent(pagePropsCurrent)
-  hookCursor = 0
-  for (const setup of pendingEffects.splice(0)) setup()
+  renderPage()
   return pageTree
 }
 
@@ -830,22 +802,15 @@ test('config page: restore default clears every field through one mutate call', 
   }])
 })
 
-test('config page: a refused save reports failure and unlocks the form', async () => {
-  const env = buildEnv({ language: 'en' })
-  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate: async () => false } })
-  findAll(pageTree, 'button')[1].props.onClick()
-  await flush()
-  assert.equal(statusText(), 'Save failed. Try again.')
-  assert.equal(findAll(pageTree, 'button')[1].props.disabled, false, 'the form unlocks after a refusal')
-})
-
-test('config page: a synchronous mutate throw still reports failure and unlocks', async () => {
-  const env = buildEnv({ language: 'en' })
-  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate: () => { throw new Error('boom') } } })
-  findAll(pageTree, 'button')[1].props.onClick()
-  await flush()
-  assert.equal(statusText(), 'Save failed. Try again.')
-  assert.equal(findAll(pageTree, 'button')[1].props.disabled, false)
+test('config page: a refused or throwing mutate reports failure and unlocks the form', async () => {
+  for (const mutate of [async () => false, () => { throw new Error('boom') }]) {
+    const env = buildEnv({ language: 'en' })
+    mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate } })
+    findAll(pageTree, 'button')[1].props.onClick()
+    await flush()
+    assert.equal(statusText(), 'Save failed. Try again.')
+    assert.equal(findAll(pageTree, 'button')[1].props.disabled, false, 'the form unlocks after a failure')
+  }
 })
 
 test('registers complete English and Chinese dictionaries', () => {
