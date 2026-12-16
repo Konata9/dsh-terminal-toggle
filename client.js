@@ -281,6 +281,23 @@ window.__ModuleLoader__.load({
           element.style.width = column.width + 'px'
         } catch (_resizeFailed) { /* the committed rectangle stays */ }
       },
+      /**
+       * Take dockkit's dock button and corner resize grip out of the page: this
+       * panel is a fixed bottom overlay and neither control is wanted. Removing
+       * the nodes leaves the header's drag and close controls in place; the
+       * header's structure does not change while the pane stays floated, so
+       * React updates its remaining nodes in place and does not recreate these
+       * two. The controls are removed again whenever the panel is opened.
+       */
+      removeChrome(element) {
+        try {
+          if (typeof element.querySelector !== 'function') return
+          for (const selector of ['[data-dockkit-float-dock]', '[data-dockkit-float-resize]']) {
+            const control = element.querySelector(selector)
+            if (control && typeof control.remove === 'function') control.remove()
+          }
+        } catch (_removeFailed) { /* the header keeps its controls */ }
+      },
       isHidden(element) {
         return !!(element && element.style && element.style.visibility === 'hidden')
       },
@@ -544,6 +561,22 @@ window.__ModuleLoader__.load({
       bottomState.set(sessionId, { tabId, rect })
       concealState.forget(sessionId)
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
+      whenFloated(tabId, (element) => panel.removeChrome(element))
+    }
+
+    /**
+     * Apply to a pane once it is in the DOM: `sidebar.float()` commits the
+     * layout and React renders the pane afterwards, so the first frames may not
+     * find it yet.
+     */
+    function whenFloated(tabId, apply, attempts = 3) {
+      const raf = globalThis.requestAnimationFrame
+      const next = typeof raf === 'function' ? raf : (fn) => setTimeout(fn, 16)
+      next(() => {
+        const floated = floatPaneOf(tabId)
+        if (floated) { apply(floated.element); return }
+        if (attempts > 1) whenFloated(tabId, apply, attempts - 1)
+      })
     }
 
     /**
@@ -575,6 +608,7 @@ window.__ModuleLoader__.load({
           if (panel.isHidden(floated.element)) {
             panel.show(floated.element)
             panel.resize(floated.element, column)
+            panel.removeChrome(floated.element)
             concealState.forget(sessionId)
             bottomState.set(sessionId, { tabId: tab.id, rect: inColumn(cached || saneRect(floated.rect, width, height) || rect, column) })
             await animatePanel(floated.element, false)

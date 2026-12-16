@@ -99,17 +99,25 @@ assert.deepEqual(plugin.inject, ['locale', 'shortcuts', 'sidebarRight', 'slots',
 
 function makeFloatElement(paneId, rect) {
   const attributes = new Map()
+  const chrome = {
+    dock: { removed: false, remove() { this.removed = true } },
+    resize: { removed: false, remove() { this.removed = true } },
+  }
   return {
     dataset: { dockkitFloat: paneId },
     style: {},
     inert: false,
+    chrome,
     getBoundingClientRect: () => rect,
     setAttribute(name, value) { attributes.set(name, value) },
     removeAttribute(name) { attributes.delete(name) },
     getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null },
     contains(node) { return !!node && node.paneId === paneId },
     querySelector(selector) {
-      return selector === '.xterm textarea' ? { focus() { focusCalls.push(paneId) } } : null
+      if (selector === '.xterm textarea') return { focus() { focusCalls.push(paneId) } }
+      if (selector === '[data-dockkit-float-dock]') return chrome.dock.removed ? null : chrome.dock
+      if (selector === '[data-dockkit-float-resize]') return chrome.resize.removed ? null : chrome.resize
+      return null
     },
     animate(keyframes, options) {
       const animation = { paneId, keyframes, options, cancelled: false, finished: Promise.resolve(), cancel() { this.cancelled = true } }
@@ -508,6 +516,26 @@ test('bottom: opening a concealed panel re-applies the current column width', as
   await env.run() // open
   assert.equal(element.style.left, '300px')
   assert.equal(element.style.width, '500px')
+})
+
+test('bottom: a floated panel removes the dock and resize controls', async () => {
+  const env = buildEnv({ tabs: [], expanded: false })
+  await env.run()
+  for (const frame of env.frames.splice(0)) frame() // the pane renders after the float commits
+  const { chrome } = floatRegistry.get(env.tabs[0].id).element
+  assert.equal(chrome.dock.removed, true, 'the dock-back button is gone')
+  assert.equal(chrome.resize.removed, true, 'the corner resize grip is gone')
+})
+
+test('bottom: opening a concealed panel removes the controls again', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false })
+  await env.run() // float
+  for (const frame of env.frames.splice(0)) frame()
+  await env.run() // conceal
+  await env.run() // open
+  const { chrome } = floatRegistry.get('t1').element
+  assert.equal(chrome.dock.removed, true)
+  assert.equal(chrome.resize.removed, true)
 })
 
 test('prewarm creates the terminal at the conversation column width', async () => {

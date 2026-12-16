@@ -108,8 +108,12 @@ allow `Mod+J`); bind an allowed combination there manually.
 
 - The bottom panel is a **floating overlay**: it sits above the conversation and
   does not push the conversation up. Its width follows the conversation column,
-  so the left and right menus stay uncovered; you can drag and resize it, and the
-  vertical placement you leave behind is remembered for the next show.
+  so the left and right menus stay uncovered; you can still drag it by its
+  header, and the vertical placement you leave behind is remembered for the next
+  show.
+- The panel removes dockkit's dock button and corner resize grip: it is a fixed
+  bottom overlay, so it cannot be resized or returned to the sidebar from its
+  header. Close the tab to remove it.
 - The panel's width is re-measured every time it opens, including from hidden,
   so opening or closing a menu while it is hidden is picked up. While the panel
   stays open a menu change is not followed until the next toggle.
