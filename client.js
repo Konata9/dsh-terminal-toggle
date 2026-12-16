@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
     const commandId = 'konata9.terminal.toggle'
     const rowKey = '@konata9/dsh-terminal-toggle#terminal-toggle'
     const TERMINAL = 'terminal'
+    const GUIDE = 'guide'
     const SHELL_KEY = 'dsh.terminal.shell'
     const CONCEALED_KEY = 'dsh.terminal-toggle.concealed.v1'
     const PREWARM_DELAY_MS = 800
@@ -463,9 +464,11 @@ window.__ModuleLoader__.load({
      * tab keeps its window hold and reattaches after a reload even before its
      * body mounts.
      */
-    function openTerminalTab(ctx, sidebar, sessionId, terminalId) {
+    function openTerminalTab(ctx, sidebar, sessionId, terminalId, guideId) {
       const before = new Set(sidebar.tabsIn(sessionId).map(tab => tab.id))
       const options = { params: { terminalId } }
+      // Only the guide placeholder is replaced; real tabs are kept open beside it.
+      if (guideId !== undefined) options.replaceTab = guideId
       sidebar.openTab(TERMINAL, options)
       const tab = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
       const terminals = ctx.webTerminals
@@ -478,7 +481,7 @@ window.__ModuleLoader__.load({
     /** Ensure a terminal tab exists for this session, creating the PTY at the target size. */
     async function ensureTerminalTab(context, sessionId, options = {}) {
       const { ctx, sidebar, takePrewarmed, signal } = context
-      const { rect = null } = options
+      const { rect = null, guideId = undefined } = options
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
         if (await terminalListed(ctx, sessionId, id) === false) id = undefined
@@ -491,7 +494,7 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
-      const tab = openTerminalTab(ctx, sidebar, sessionId, id)
+      const tab = openTerminalTab(ctx, sidebar, sessionId, id, guideId)
       if (tab === undefined) {
         void closeTerminal(ctx, sessionId, id)
         return undefined
@@ -515,8 +518,10 @@ window.__ModuleLoader__.load({
      * split pane (or floats), focusing another tab cannot hide it, so its tab
      * is closed instead to leave every other pane and tab untouched. When only
      * terminals are open, the column collapses; revealing focuses the
-     * remembered terminal and expands a collapsed column; no terminal means
-     * creating one beside the current tabs.
+     * remembered terminal and expands a collapsed column. The active terminal's
+     * pane/host comes from the captured command target when it names that tab,
+     * falling back to dockkit DOM only otherwise. No terminal means creating one
+     * beside the current tabs, replacing only a guide placeholder.
      */
     async function toggleRight(context, target) {
       const { sidebar, rightState } = context
@@ -530,7 +535,12 @@ window.__ModuleLoader__.load({
       if (active && active.kind === TERMINAL) remembered.terminalId = active.id
       else if (active) remembered.otherId = active.id
       if (expanded && active && active.kind === TERMINAL) {
-        const floating = floatPaneOf(active.id) !== undefined
+        // The captured command target reads the active terminal's placement from
+        // the committed layout; prefer it over conditionally-rendered dockkit DOM.
+        const targetMatches = target.tabId === active.id
+        const floating = targetMatches
+          ? target.host === 'float'
+          : floatPaneOf(active.id) !== undefined
         if (others.length === 0) {
           rightState.set(sessionId, remembered)
           if (floating && typeof sidebar.close === 'function') sidebar.close(active.id)
@@ -549,7 +559,7 @@ window.__ModuleLoader__.load({
           sidebar.toggleExpanded()
           return
         }
-        const paneId = dockedPaneIdOf(active.id)
+        const paneId = targetMatches ? target.paneId : dockedPaneIdOf(active.id)
         const samePane = paneId === undefined
           ? []
           : dockedOthers.filter(tab => dockedPaneIdOf(tab.id) === paneId)
@@ -557,7 +567,10 @@ window.__ModuleLoader__.load({
         const next = candidates.find(tab => tab.id === remembered.otherId) || candidates[0]
         remembered.terminalId = active.id
         rightState.set(sessionId, remembered)
-        if (paneId !== undefined && samePane.length === 0 && typeof sidebar.close === 'function') {
+        if (samePane.length === 0 && typeof sidebar.close === 'function') {
+          // No docked non-terminal shares the terminal's pane, or the pane could
+          // not be read: focusing another pane would not hide it, so close just
+          // this tab — closing hides the terminal regardless of the layout.
           sidebar.close(active.id)
           return
         }
@@ -574,10 +587,15 @@ window.__ModuleLoader__.load({
         sidebar.focus(tab.id)
         return
       }
-      const tab = await ensureTerminalTab(context, sessionId)
+      // Only the guide placeholder gives way to a new terminal; real tabs stay.
+      const guideId = active && active.kind === GUIDE ? active.id : undefined
+      const tab = await ensureTerminalTab(context, sessionId, { guideId })
       if (tab === undefined) {
         const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
-        sidebar.openTab(TERMINAL, target.paneId === undefined ? undefined : { paneId: target.paneId })
+        const options = {}
+        if (target.paneId !== undefined) options.paneId = target.paneId
+        if (guideId !== undefined) options.replaceTab = guideId
+        sidebar.openTab(TERMINAL, Object.keys(options).length > 0 ? options : undefined)
         const fallback = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
         if (fallback !== undefined) {
           remembered.terminalId = fallback.id
@@ -1011,6 +1029,7 @@ window.__ModuleLoader__.load({
             if (offTabs) offTabs()
             if (offMounted) offMounted()
             bottomState.clear()
+            rightState.clear()
           }
         }, 'terminal-toggle: position sync')
 

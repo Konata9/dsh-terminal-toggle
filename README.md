@@ -16,7 +16,7 @@ fallback described below closes the terminal tab instead of hiding it.
 
 | Position | Press `Cmd/Ctrl+J` |
 | --- | --- |
-| **Right sidebar** (default) | Terminal shown with another non-terminal tab in the sidebar column → hide only the terminal and keep the sidebar open. Terminal shown with only terminals in the column → collapse the sidebar (a floating terminal is closed). Terminal hidden → reveal and focus it (expanding the column if collapsed). No terminal → create one beside the open tabs. |
+| **Right sidebar** (default) | Terminal shown with another non-terminal tab in the sidebar column → hide only the terminal and keep the sidebar open. Terminal shown with only terminals in the column → collapse the sidebar (a floating terminal is closed). Terminal hidden → reveal and focus it (expanding the column if collapsed). No terminal → create one beside the open tabs, replacing only a guide placeholder. |
 | **Bottom of the window** | Terminal floated at the bottom → slide it down and keep it hidden in place (process alive, right sidebar untouched). Terminal not floated → float it as a full-width bottom panel. No terminal → create one and float it. |
 
 When another non-terminal tab is open in the right sidebar column, hiding the
@@ -26,7 +26,7 @@ that terminal tab so the other panes stay open. Floating panels are separate
 from the column: if the column holds only the terminal while other tabs float,
 the column collapses. The shell keeps running when the tab is hidden in place;
 it ends when the terminal tab is closed in that split/floating fallback. Opening
-a terminal never replaces an existing tab.
+a terminal keeps existing tabs open and replaces only the guide placeholder.
 
 `Ctrl+\`` (the built-in **New terminal**) is left untouched.
 

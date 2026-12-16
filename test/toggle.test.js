@@ -11,6 +11,7 @@ import path from 'node:path'
 
 const floatRegistry = new Map()
 const paneRegistry = new Map()
+const noChip = new Set()
 const animations = []
 const focusCalls = []
 const blurCalls = []
@@ -43,18 +44,19 @@ globalThis.document = {
       const entry = floatRegistry.get(tabId)
       return entry ? { closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null } } : null
     }
-    const paneId = paneRegistry.get(tabId)
-    if (paneId !== undefined) {
-      const pane = { getAttribute(name) { return name === 'data-dockkit-pane' ? paneId : null } }
+    if (noChip.has(tabId)) return null
+    if (floatRegistry.has(tabId)) {
+      const entry = floatRegistry.get(tabId)
       return {
-        closest(sel) { return sel === '[data-dockkit-pane]' ? pane : null },
+        closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null },
         getAttribute(name) { return name === 'data-dockkit-tab' ? tabId : null },
       }
     }
-    const entry = floatRegistry.get(tabId)
-    if (!entry) return null
+    // An unregistered docked tab shares the default single pane.
+    const paneId = paneRegistry.get(tabId) ?? 'dock1'
+    const pane = { getAttribute(name) { return name === 'data-dockkit-pane' ? paneId : null } }
     return {
-      closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null },
+      closest(sel) { return sel === '[data-dockkit-pane]' ? pane : null },
       getAttribute(name) { return name === 'data-dockkit-tab' ? tabId : null },
     }
   },
@@ -138,6 +140,8 @@ function buildEnv(opts = {}) {
   floatRegistry.clear()
   paneRegistry.clear()
   if (opts.panes) for (const [tabId, paneId] of Object.entries(opts.panes)) paneRegistry.set(tabId, paneId)
+  noChip.clear()
+  if (opts.noChip) for (const tabId of opts.noChip) noChip.add(tabId)
   animations.length = 0
   focusCalls.length = 0
   blurCalls.length = 0
@@ -190,6 +194,10 @@ function buildEnv(opts = {}) {
       notifyOpenTabs()
     },
     openTab(kind, options = {}) {
+      if (options.replaceTab !== undefined) {
+        const replaced = tabs.findIndex(tab => tab.id === options.replaceTab)
+        if (replaced >= 0) tabs.splice(replaced, 1)
+      }
       state.counter += 1
       const id = 'tab' + state.counter
       const tab = { id, kind, contentId: 'c-' + id, params: options.params, options }
@@ -222,9 +230,16 @@ function buildEnv(opts = {}) {
       state.expanded = true // the real unfloatPane expands the column
       state.calls.push('dock:' + paneId)
     },
-    commandTarget: () => state.noSession ? undefined : {
-      sessionId: 's1', paneId: 'dock1', host: 'dock', tabId: state.activeId,
-      occurrence: {}, navigationRevision: 0,
+    commandTarget: () => {
+      if (state.noSession) return undefined
+      const tabId = state.activeId
+      const floated = floatRegistry.get(tabId)
+      return {
+        sessionId: 's1',
+        paneId: floated ? floated.paneId : (paneRegistry.get(tabId) ?? 'dock1'),
+        host: floated ? 'float' : 'dock',
+        tabId, occurrence: {}, navigationRevision: 0,
+      }
     },
     isTargetCurrent: () => true,
     mounted: {
@@ -406,27 +421,27 @@ test('right: no terminal creates one by identity without shell discovery', async
   assert.ok(env.state.calls.includes('focus:' + env.tabs[0].id))
 })
 
-test('right: opening a terminal keeps a guide tab open', async () => {
+test('right: opening a terminal replaces a guide tab', async () => {
   const env = buildEnv({ tabs: [{ id: 'g1', kind: 'guide' }], expanded: true, activeId: 'g1' })
   await env.run()
   const created = env.tabs.find(tab => tab.kind === 'terminal')
   assert.ok(created)
-  assert.equal(created.options.replaceTab, undefined)
-  assert.ok(env.tabs.some(tab => tab.id === 'g1'), 'the guide tab remains open')
+  assert.equal(created.options.replaceTab, 'g1')
+  assert.ok(!env.tabs.some(tab => tab.id === 'g1'), 'the guide placeholder was replaced')
   assert.equal(env.state.expanded, true)
   assert.equal(env.state.activeId, created.id)
 })
 
-test('right: the creation-failure fallback does not replace a guide tab', async () => {
+test('right: the creation-failure fallback replaces a guide tab', async () => {
   const env = buildEnv({
     tabs: [{ id: 'g1', kind: 'guide' }], expanded: true, activeId: 'g1', createOk: false,
   })
   await env.run()
-  assert.ok(env.tabs.some(tab => tab.id === 'g1'), 'the guide tab remains open')
+  assert.ok(!env.tabs.some(tab => tab.id === 'g1'), 'the guide placeholder was replaced')
   const opened = env.tabs.find(tab => tab.kind === 'terminal')
   assert.ok(opened, 'the fallback opens a terminal tab')
-  assert.equal(opened.options.replaceTab, undefined)
-  assert.ok(env.state.calls.some(call => call.startsWith('openTab:')), 'opened beside the guide')
+  assert.equal(opened.options.replaceTab, 'g1')
+  assert.ok(env.state.calls.some(call => call.startsWith('openTab:')), 'opened through openTab')
   assert.ok(!env.state.calls.some(call => call.startsWith('openTabFromTarget:')), 'no guide replacement flow')
 })
 
@@ -558,6 +573,17 @@ test('right: a docked terminal beside a floating tab collapses the column, not t
   assert.ok(!env.state.calls.some(call => call.startsWith('close:')), 'the terminal tab stays alive')
   assert.ok(env.tabs.some(tab => tab.id === 'f1'), 'the floating tab is untouched')
   assert.ok(floatRegistry.has('f1'), 'the floating tab is still floating')
+})
+
+test('right: a lone split terminal closes via the captured target even without its DOM chip', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1', panes: { t1: 'p1', f1: 'p2' }, noChip: ['t1'],
+  })
+  await env.run()
+  assert.ok(env.state.calls.includes('close:t1'), 'the target pane, not the missing DOM chip, drives the close')
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  assert.ok(env.tabs.some(tab => tab.id === 'f1'), 'the other pane is untouched')
 })
 
 test('bottom: no terminal creates at the panel grid, floats it, and restores the collapsed sidebar', async () => {
@@ -777,6 +803,18 @@ test('dispose releases every layout subscription', async () => {
   for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
   assert.equal(env.listeners.position.size, 0)
   assert.equal(env.listeners.mounted.size, 0)
+  assert.equal(env.listeners.openTabs.size, 0)
+})
+
+test('dispose after a right-mode hide clears the right-mode memory without error', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1',
+  })
+  await env.run() // hide the terminal, remembering it in rightState
+  assert.equal(env.state.activeId, 'f1')
+  for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
+  assert.equal(env.listeners.position.size, 0)
   assert.equal(env.listeners.openTabs.size, 0)
 })
 
