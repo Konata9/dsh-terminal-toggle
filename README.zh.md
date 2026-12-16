@@ -126,6 +126,11 @@ npm run check        # lint + 格式检查 + 测试
 （`eslint.config.js`，配合 `eslint-config-prettier`）负责；`.editorconfig`
 保持编辑器一致。
 
+`npm install` 会安装 Husky 钩子；`.husky/pre-commit` 通过 `lint-staged`
+只对本次暂存的文件执行格式化与自动修复。GitHub Actions
+（`.github/workflows/ci.yml`）在推送到 `main` 和每个 Pull Request 上，用
+Node 20 与 22 运行 `npm run check`。
+
 ## 许可证
 
 MIT © Konata9

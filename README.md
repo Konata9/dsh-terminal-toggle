@@ -167,6 +167,11 @@ Prettier (`.prettierrc.json`) owns formatting and ESLint (`eslint.config.js`,
 with `eslint-config-prettier`) owns correctness rules; `.editorconfig` keeps
 editors consistent.
 
+`npm install` installs the Husky hooks. `.husky/pre-commit` runs `lint-staged`,
+so a commit formats and fixes only the files it stages. GitHub Actions
+(`.github/workflows/ci.yml`) runs `npm run check` on Node 20 and 22 for every
+push to `main` and every pull request.
+
 ## License
 
 MIT © Konata9
