@@ -11,12 +11,22 @@ full-width panel floated to the **bottom of the window**.
 DSH already ships a right-sidebar terminal whose **New terminal** command is bound
 to `Ctrl+\``. This plugin adds a separate **Toggle terminal** command on
 `Cmd/Ctrl+J` that shows or hides the terminal instead of spawning a new one every
-press. The shell keeps running while hidden.
+press. The shell keeps running while the terminal is hidden; the split/floating
+fallback described below closes the terminal tab instead of hiding it.
 
 | Position | Press `Cmd/Ctrl+J` |
 | --- | --- |
-| **Right sidebar** (default) | Terminal shown in the sidebar → collapse the sidebar. Terminal hidden → reveal and focus it. No terminal → create one. |
+| **Right sidebar** (default) | Terminal shown with another non-terminal tab in the sidebar column → hide only the terminal and keep the sidebar open. Terminal shown with only terminals in the column → collapse the sidebar (a floating terminal is closed). Terminal hidden → reveal and focus it (expanding the column if collapsed). No terminal → create one beside the open tabs. |
 | **Bottom of the window** | Terminal floated at the bottom → slide it down and keep it hidden in place (process alive, right sidebar untouched). Terminal not floated → float it as a full-width bottom panel. No terminal → create one and float it. |
+
+When another non-terminal tab is open in the right sidebar column, hiding the
+terminal switches to another tab in the same pane. If the terminal is alone in a
+split or floating pane, where DSH offers no per-tab hide, the toggle closes just
+that terminal tab so the other panes stay open. Floating panels are separate
+from the column: if the column holds only the terminal while other tabs float,
+the column collapses. The shell keeps running when the tab is hidden in place;
+it ends when the terminal tab is closed in that split/floating fallback. Opening
+a terminal never replaces an existing tab.
 
 `Ctrl+\`` (the built-in **New terminal**) is left untouched.
 
@@ -116,8 +126,17 @@ allow `Mod+J`); bind an allowed combination there manually.
   the sidebar's grid size; when it is shown at the bottom it is fitted again and
   a program that does not repaint on resize may still need a scroll until the
   shell redraws. New terminals created in bottom mode are sized for the panel.
-- With several terminal tabs the toggle prefers the last active one, otherwise the
-  first; it does not cycle.
+- With several terminal tabs the toggle prefers the last active terminal,
+  including one that was active when the sidebar collapsed; otherwise the
+  first. It does not cycle.
+- In the right sidebar, with files, a browser, or another non-terminal tab open
+  in the sidebar column, the toggle keeps the column open: it switches to a tab
+  in the terminal's pane, or, when the terminal is alone in a split or floating
+  pane, closes only that terminal tab. The shell stays alive for an in-place hide
+  and ends in the close fallback. Floating panels are not part of the column: if
+  the column holds only the terminal while other tabs float, the column
+  collapses. With no non-terminal tab in the column, a docked terminal (or
+  terminals) collapses the column, while a floating terminal is closed.
 - Prewarm keeps one hidden shell for the session on screen. It uses one of the
   session's terminal slots and is left to DSH's idle reclamation if the page is
   reloaded before it is used.
@@ -127,8 +146,10 @@ allow `Mod+J`); bind an allowed combination there manually.
   it until the range is reviewed.
 - Hiding the bottom panel in place relies on dockkit's floating-pane DOM markers
   (`[data-dockkit-float]` and the tab title's `[data-sidebar-right-tab]`) and on
-  inline styles written to that pane. These are internal to DSH; a DSH update that
-  changes them would break hiding until this plugin is updated.
+  inline styles written to that pane. The right-sidebar split/floating fallback
+  likewise reads dockkit's tab and pane markers (`[data-dockkit-tab]` and
+  `[data-dockkit-pane]`). These are internal to DSH; a DSH update that changes
+  them would break hiding until this plugin is updated.
 
 ## Compatibility
 

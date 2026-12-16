@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 
 const floatRegistry = new Map()
+const paneRegistry = new Map()
 const animations = []
 const focusCalls = []
 const blurCalls = []
@@ -34,11 +35,28 @@ globalThis.document = {
   activeElement: null,
   documentElement: {},
   querySelector(selector) {
-    const match = /\[data-(?:dockkit-tab|sidebar-right-tab)="([^"]*)"\]/.exec(selector)
-    const tabId = match && match[1]
-    const entry = tabId && floatRegistry.get(tabId)
+    const match = /\[data-(dockkit-tab|sidebar-right-tab)="([^"]*)"\]/.exec(selector)
+    const attribute = match && match[1]
+    const tabId = match && match[2]
+    if (!tabId) return null
+    if (attribute === 'sidebar-right-tab') {
+      const entry = floatRegistry.get(tabId)
+      return entry ? { closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null } } : null
+    }
+    const paneId = paneRegistry.get(tabId)
+    if (paneId !== undefined) {
+      const pane = { getAttribute(name) { return name === 'data-dockkit-pane' ? paneId : null } }
+      return {
+        closest(sel) { return sel === '[data-dockkit-pane]' ? pane : null },
+        getAttribute(name) { return name === 'data-dockkit-tab' ? tabId : null },
+      }
+    }
+    const entry = floatRegistry.get(tabId)
     if (!entry) return null
-    return { closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null } }
+    return {
+      closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null },
+      getAttribute(name) { return name === 'data-dockkit-tab' ? tabId : null },
+    }
   },
 }
 
@@ -118,6 +136,8 @@ function flush() {
 
 function buildEnv(opts = {}) {
   floatRegistry.clear()
+  paneRegistry.clear()
+  if (opts.panes) for (const [tabId, paneId] of Object.entries(opts.panes)) paneRegistry.set(tabId, paneId)
   animations.length = 0
   focusCalls.length = 0
   blurCalls.length = 0
@@ -160,6 +180,15 @@ function buildEnv(opts = {}) {
     isExpanded: () => state.expanded,
     toggleExpanded() { state.expanded = !state.expanded; state.calls.push('toggleExpanded') },
     focus(id) { state.activeId = id; state.calls.push('focus:' + id) },
+    close(tabId) {
+      const index = tabs.findIndex(tab => tab.id === tabId)
+      if (index >= 0) tabs.splice(index, 1)
+      for (const [floatedTab] of floatRegistry) if (floatedTab === tabId) floatRegistry.delete(floatedTab)
+      if (state.activeId === tabId) state.activeId = tabs[0] ? tabs[0].id : null
+      if (tabs.length === 0) state.expanded = false
+      state.calls.push('close:' + tabId)
+      notifyOpenTabs()
+    },
     openTab(kind, options = {}) {
       state.counter += 1
       const id = 'tab' + state.counter
@@ -329,11 +358,15 @@ test('no session blocks the command', () => {
   assert.equal(resolution.status, 'blocked')
 })
 
-test('right: shown terminal collapses the sidebar', async () => {
+test('right: the sole terminal collapses the sidebar, and the next press reveals it', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: true, activeId: 't1' })
   await env.run()
   assert.equal(env.state.expanded, false)
   assert.equal(floatRegistry.size, 0)
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 't1')
+  assert.equal(env.tabs.length, 1, 'the terminal tab was not recreated')
 })
 
 test('right: hidden terminal is revealed and focused', async () => {
@@ -341,6 +374,22 @@ test('right: hidden terminal is revealed and focused', async () => {
   await env.run()
   assert.equal(env.state.expanded, true)
   assert.equal(env.state.activeId, 't1')
+})
+
+test('right: a collapsed sidebar with several terminals reveals the active one', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 't2', kind: 'terminal' }],
+    expanded: true, activeId: 't1',
+  })
+  await env.run() // t1 was active; the next press hides and remembers it
+  await env.run()
+  assert.equal(env.state.activeId, 't1')
+  env.state.activeId = 't2'
+  env.sidebar.toggleExpanded() // collapsed with t2 active
+  env.state.calls.length = 0
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 't2')
 })
 
 test('right: no terminal creates one by identity without shell discovery', async () => {
@@ -357,12 +406,28 @@ test('right: no terminal creates one by identity without shell discovery', async
   assert.ok(env.state.calls.includes('focus:' + env.tabs[0].id))
 })
 
-test('right: a guide tab is replaced when creating the terminal', async () => {
-  const env = buildEnv({ tabs: [{ id: 'g1', kind: 'guide' }], activeId: 'g1' })
+test('right: opening a terminal keeps a guide tab open', async () => {
+  const env = buildEnv({ tabs: [{ id: 'g1', kind: 'guide' }], expanded: true, activeId: 'g1' })
   await env.run()
   const created = env.tabs.find(tab => tab.kind === 'terminal')
   assert.ok(created)
-  assert.equal(created.options.replaceTab, 'g1')
+  assert.equal(created.options.replaceTab, undefined)
+  assert.ok(env.tabs.some(tab => tab.id === 'g1'), 'the guide tab remains open')
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, created.id)
+})
+
+test('right: the creation-failure fallback does not replace a guide tab', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 'g1', kind: 'guide' }], expanded: true, activeId: 'g1', createOk: false,
+  })
+  await env.run()
+  assert.ok(env.tabs.some(tab => tab.id === 'g1'), 'the guide tab remains open')
+  const opened = env.tabs.find(tab => tab.kind === 'terminal')
+  assert.ok(opened, 'the fallback opens a terminal tab')
+  assert.equal(opened.options.replaceTab, undefined)
+  assert.ok(env.state.calls.some(call => call.startsWith('openTab:')), 'opened beside the guide')
+  assert.ok(!env.state.calls.some(call => call.startsWith('openTabFromTarget:')), 'no guide replacement flow')
 })
 
 test('right: expanded non-terminal tab switches focus to the terminal', async () => {
@@ -373,6 +438,126 @@ test('right: expanded non-terminal tab switches focus to the terminal', async ()
   await env.run()
   assert.equal(env.state.expanded, true)
   assert.equal(env.state.activeId, 't1')
+})
+
+test('right: a collapsed sidebar with another active tab reveals the existing terminal', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 'f1', kind: 'files' }, { id: 't1', kind: 'terminal' }],
+    expanded: false, activeId: 'f1',
+  })
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 't1')
+  assert.deepEqual(env.tabs.map(tab => tab.id), ['f1', 't1'])
+  assert.equal(env.remoteCalls.create.length, 0, 'the existing terminal is reused')
+})
+
+test('right: an active terminal with other tabs switches to another tab and keeps the sidebar open', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 'f1', kind: 'files' }, { id: 't1', kind: 'terminal' }],
+    expanded: true, activeId: 't1',
+  })
+  await env.run()
+  assert.equal(env.state.expanded, true, 'the sidebar was not collapsed')
+  assert.equal(env.state.activeId, 'f1', 'the terminal view gave way to the other tab')
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  assert.equal(env.tabs.length, 2, 'no tab was closed')
+  assert.ok(env.tabs.some(tab => tab.id === 't1'), 'the terminal tab stays open and alive')
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 't1', 'pressing again returns to the terminal')
+})
+
+test('right: opening a terminal beside other tabs leaves them intact and toggles only the terminal', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 'f1', kind: 'files' }, { id: 'b1', kind: 'browser' }],
+    expanded: true, activeId: 'f1',
+  })
+  await env.run()
+  const created = env.tabs.find(tab => tab.kind === 'terminal')
+  assert.ok(created, 'a terminal was created')
+  assert.ok(env.tabs.some(tab => tab.id === 'f1'), 'files tab remains open')
+  assert.ok(env.tabs.some(tab => tab.id === 'b1'), 'browser tab remains open')
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, created.id)
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  await env.run()
+  assert.equal(env.state.expanded, true, 'hiding the terminal does not collapse the sidebar')
+  assert.equal(env.state.activeId, 'f1', 'the previously focused content returns')
+  assert.ok(env.tabs.some(tab => tab.id === created.id), 'the terminal tab was hidden, not closed')
+  await env.run()
+  assert.equal(env.state.activeId, created.id, 'the same terminal is shown again')
+})
+
+test('right: several terminals beside a file hide only the active terminal', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 't2', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1',
+  })
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 'f1')
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  assert.ok(env.tabs.some(tab => tab.id === 't1'), 'the active terminal tab stays open')
+  assert.ok(env.tabs.some(tab => tab.id === 't2'), 'the other terminal tab is untouched')
+  await env.run()
+  assert.equal(env.state.activeId, 't1', 'the same terminal is shown again')
+})
+
+test('right: a terminal alone in a split pane closes only its tab', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1', panes: { t1: 'p1', f1: 'p2' },
+  })
+  await env.run()
+  assert.equal(env.state.expanded, true, 'the other pane keeps the column open')
+  assert.equal(env.state.activeId, 'f1')
+  assert.ok(env.state.calls.includes('close:t1'), 'the terminal tab is closed')
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  assert.ok(env.tabs.some(tab => tab.id === 'f1'), 'the other pane is untouched')
+  await env.run()
+  assert.ok(env.tabs.some(tab => tab.kind === 'terminal'), 'the next press opens a terminal again')
+  assert.equal(env.tabs.find(tab => tab.kind === 'terminal').id, env.state.activeId)
+})
+
+test('right: a split pane sharing the terminal with a file switches tabs instead of closing', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1', panes: { t1: 'p1', f1: 'p1' },
+  })
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 'f1')
+  assert.ok(!env.state.calls.some(call => call.startsWith('close:')), 'the terminal tab stays alive')
+  assert.ok(env.tabs.some(tab => tab.id === 't1'))
+})
+
+test('right: a floating terminal closes only itself', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 'f1', kind: 'files' }, { id: 't1', kind: 'terminal' }],
+    expanded: true, activeId: 't1',
+  })
+  const rect = { x: 300, y: 120, width: 500, height: 360 }
+  env.sidebar.float('t1', rect)
+  await env.run()
+  assert.equal(env.state.expanded, true)
+  assert.equal(env.state.activeId, 'f1')
+  assert.ok(env.state.calls.includes('close:t1'))
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
+  assert.ok(env.tabs.some(tab => tab.id === 'f1'))
+})
+
+test('right: a docked terminal beside a floating tab collapses the column, not the other tab', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 'f1', kind: 'files' }],
+    expanded: true, activeId: 't1',
+  })
+  env.sidebar.float('f1', { x: 300, y: 120, width: 500, height: 360 })
+  await env.run()
+  assert.equal(env.state.expanded, false)
+  assert.ok(!env.state.calls.some(call => call.startsWith('close:')), 'the terminal tab stays alive')
+  assert.ok(env.tabs.some(tab => tab.id === 'f1'), 'the floating tab is untouched')
+  assert.ok(floatRegistry.has('f1'), 'the floating tab is still floating')
 })
 
 test('bottom: no terminal creates at the panel grid, floats it, and restores the collapsed sidebar', async () => {

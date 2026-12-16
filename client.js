@@ -15,7 +15,6 @@ window.__ModuleLoader__.load({
     const commandId = 'konata9.terminal.toggle'
     const rowKey = '@konata9/dsh-terminal-toggle#terminal-toggle'
     const TERMINAL = 'terminal'
-    const GUIDE = 'guide'
     const SHELL_KEY = 'dsh.terminal.shell'
     const CONCEALED_KEY = 'dsh.terminal-toggle.concealed.v1'
     const PREWARM_DELAY_MS = 800
@@ -42,7 +41,7 @@ window.__ModuleLoader__.load({
         positionLabel: 'Terminal position',
         positionRight: 'Right sidebar',
         positionBottom: 'Bottom of the window',
-        positionHint: 'Right sidebar shows the terminal in the sidebar. Bottom floats it as a full-width panel pinned to the bottom of the window. The shell keeps running while hidden.',
+        positionHint: 'Right sidebar toggles only the terminal: with files, a browser, or other non-terminal tabs in the sidebar column it switches tabs and keeps the sidebar open (closing just the terminal tab only when it is alone in a split or floating pane); the sidebar collapses when only terminals are in the column. Bottom floats the terminal as a full-width panel pinned to the bottom of the window. The shell keeps running while hidden.',
         prewarm: 'Prewarm terminal',
         prewarmHint: 'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
         save: 'Save',
@@ -65,7 +64,7 @@ window.__ModuleLoader__.load({
         positionLabel: '终端展开位置',
         positionRight: '右侧栏',
         positionBottom: '窗口底部',
-        positionHint: '右侧栏在侧栏中显示终端；底部把终端浮出为贴住窗口底部、铺满宽度的面板。隐藏时 shell 继续运行。',
+        positionHint: '右侧栏只切换终端：侧栏中有文件、浏览器等其他非终端标签时只切换标签并保持侧栏展开（仅当终端单独位于分屏或浮动面板时才关闭该终端标签）；侧栏中只有终端标签时收起侧栏。底部把终端浮出为贴住窗口底部、铺满宽度的面板。隐藏时 shell 继续运行。',
         prewarm: '预热终端',
         prewarmHint: '为当前屏幕上的会话预先启动一个隐藏终端，首次打开更快。会话打开期间会占用一个 shell。',
         save: '保存',
@@ -197,6 +196,35 @@ window.__ModuleLoader__.load({
         element: pane,
         rect: { x: box.x, y: box.y, width: box.width, height: box.height },
       }
+    }
+
+    /**
+     * The dockkit tab chip for a tab, if it is currently rendered. This is the
+     * only way to tell which pane a tab belongs to: the public sidebar face
+     * exposes tabs and the active tab, but no tab-to-pane lookup.
+     */
+    function tabChipOf(tabId) {
+      const doc = globalThis.document
+      if (!doc || typeof doc.querySelector !== 'function') return undefined
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(tabId)
+        : String(tabId).replace(/["\\]/g, '\\$&')
+      try {
+        return doc.querySelector('[data-dockkit-tab="' + escaped + '"]') || undefined
+      } catch (_queryFailed) { return undefined }
+    }
+
+    /** The docked pane id holding a tab, read from its rendered tab chip. */
+    function dockedPaneIdOf(tabId) {
+      const chip = tabChipOf(tabId)
+      if (!chip || typeof chip.closest !== 'function') return undefined
+      try {
+        const pane = chip.closest('[data-dockkit-pane]')
+        const id = pane && typeof pane.getAttribute === 'function'
+          ? pane.getAttribute('data-dockkit-pane')
+          : undefined
+        return typeof id === 'string' && id !== '' ? id : undefined
+      } catch (_lookupFailed) { return undefined }
     }
 
     function prefersReducedMotion() {
@@ -435,10 +463,9 @@ window.__ModuleLoader__.load({
      * tab keeps its window hold and reattaches after a reload even before its
      * body mounts.
      */
-    function openTerminalTab(ctx, sidebar, sessionId, terminalId, guideId) {
+    function openTerminalTab(ctx, sidebar, sessionId, terminalId) {
       const before = new Set(sidebar.tabsIn(sessionId).map(tab => tab.id))
       const options = { params: { terminalId } }
-      if (guideId !== undefined) options.replaceTab = guideId
       sidebar.openTab(TERMINAL, options)
       const tab = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
       const terminals = ctx.webTerminals
@@ -451,7 +478,7 @@ window.__ModuleLoader__.load({
     /** Ensure a terminal tab exists for this session, creating the PTY at the target size. */
     async function ensureTerminalTab(context, sessionId, options = {}) {
       const { ctx, sidebar, takePrewarmed, signal } = context
-      const { rect = null, guideId = undefined } = options
+      const { rect = null } = options
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
         if (await terminalListed(ctx, sessionId, id) === false) id = undefined
@@ -464,17 +491,12 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
-      const tab = openTerminalTab(ctx, sidebar, sessionId, id, guideId)
+      const tab = openTerminalTab(ctx, sidebar, sessionId, id)
       if (tab === undefined) {
         void closeTerminal(ctx, sessionId, id)
         return undefined
       }
       return tab
-    }
-
-    function guideTabId(sidebar) {
-      const active = sidebar.active()
-      return active && active.kind === GUIDE ? active.id : undefined
     }
 
     /** Float a terminal at the given rectangle, remember it, and restore the sidebar's expansion. */
@@ -486,27 +508,86 @@ window.__ModuleLoader__.load({
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
     }
 
-    /** Right-sidebar mode: collapse a shown terminal, reveal a hidden one, or create one. */
+    /**
+     * Right-sidebar mode toggles the terminal, not the column. With other tabs
+     * open in the same pane, hiding the terminal means focusing one of them,
+     * leaving its tab and process alive. When the terminal sits alone in a
+     * split pane (or floats), focusing another tab cannot hide it, so its tab
+     * is closed instead to leave every other pane and tab untouched. When only
+     * terminals are open, the column collapses; revealing focuses the
+     * remembered terminal and expands a collapsed column; no terminal means
+     * creating one beside the current tabs.
+     */
     async function toggleRight(context, target) {
-      const { sidebar } = context
+      const { sidebar, rightState } = context
+      const sessionId = target.sessionId
       const expanded = sidebar.isExpanded()
       const active = sidebar.active()
+      const tabs = sidebar.tabsIn(sessionId)
+      const terminals = tabs.filter(tab => tab.kind === TERMINAL)
+      const others = tabs.filter(tab => tab.kind !== TERMINAL)
+      const remembered = rightState.get(sessionId) || {}
+      if (active && active.kind === TERMINAL) remembered.terminalId = active.id
+      else if (active) remembered.otherId = active.id
       if (expanded && active && active.kind === TERMINAL) {
-        sidebar.toggleExpanded()
+        const floating = floatPaneOf(active.id) !== undefined
+        if (others.length === 0) {
+          rightState.set(sessionId, remembered)
+          if (floating && typeof sidebar.close === 'function') sidebar.close(active.id)
+          else sidebar.toggleExpanded()
+          return
+        }
+        if (floating) {
+          rightState.set(sessionId, remembered)
+          if (typeof sidebar.close === 'function') sidebar.close(active.id)
+          else sidebar.toggleExpanded()
+          return
+        }
+        const dockedOthers = others.filter(tab => floatPaneOf(tab.id) === undefined)
+        if (dockedOthers.length === 0) {
+          rightState.set(sessionId, remembered)
+          sidebar.toggleExpanded()
+          return
+        }
+        const paneId = dockedPaneIdOf(active.id)
+        const samePane = paneId === undefined
+          ? []
+          : dockedOthers.filter(tab => dockedPaneIdOf(tab.id) === paneId)
+        const candidates = samePane.length > 0 ? samePane : dockedOthers
+        const next = candidates.find(tab => tab.id === remembered.otherId) || candidates[0]
+        remembered.terminalId = active.id
+        rightState.set(sessionId, remembered)
+        if (paneId !== undefined && samePane.length === 0 && typeof sidebar.close === 'function') {
+          sidebar.close(active.id)
+          return
+        }
+        sidebar.focus(next.id)
         return
       }
-      const terminals = sidebar.tabsIn(target.sessionId).filter(tab => tab.kind === TERMINAL)
       if (terminals.length > 0) {
-        const tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
+        const tab = terminals.find(candidate => candidate.id === remembered.terminalId)
+          || terminals.find(candidate => candidate.id === (active && active.id))
+          || terminals[0]
+        remembered.terminalId = tab.id
+        rightState.set(sessionId, remembered)
         if (!expanded) sidebar.toggleExpanded()
         sidebar.focus(tab.id)
         return
       }
-      const tab = await ensureTerminalTab(context, target.sessionId, { guideId: guideTabId(sidebar) })
+      const tab = await ensureTerminalTab(context, sessionId)
       if (tab === undefined) {
-        sidebar.openTabFromTarget(TERMINAL, target)
+        const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
+        sidebar.openTab(TERMINAL, target.paneId === undefined ? undefined : { paneId: target.paneId })
+        const fallback = sidebar.tabsIn(sessionId).find(candidate => candidate.kind === TERMINAL && !before.has(candidate.id))
+        if (fallback !== undefined) {
+          remembered.terminalId = fallback.id
+          rightState.set(sessionId, remembered)
+          sidebar.focus(fallback.id)
+        }
         return
       }
+      remembered.terminalId = tab.id
+      rightState.set(sessionId, remembered)
       sidebar.focus(tab.id)
     }
 
@@ -844,6 +925,7 @@ window.__ModuleLoader__.load({
         }
         const sidebar = ctx.sidebarRight
         const bottomState = new Map()
+        const rightState = new Map()
         const busy = new Set()
         const lifetime = new AbortController()
         const concealState = createConcealState(sidebar, () => positionOf(config) === 'bottom')
@@ -853,6 +935,7 @@ window.__ModuleLoader__.load({
           config,
           sidebar,
           bottomState,
+          rightState,
           busy,
           concealState,
           takePrewarmed: (sessionId) => prewarmer.take(sessionId),
