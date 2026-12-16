@@ -2,11 +2,12 @@
 import z from '@deepseek-ai/schemastery'
 
 /**
- * Where the toggled terminal expands. Declared volatile so the value syncs to the
- * browser and stays editable on the plugin's Configure page without a remount.
+ * The terminal always toggles as a floating panel at the bottom of the window;
+ * DSH's built-in right-sidebar terminal keeps its own shortcuts. Both fields are
+ * volatile so they sync to the browser and stay editable on the Configure page
+ * without a remount.
  */
 export const Config = z.object({
-  position: z.union(['right', 'bottom']).default('right').volatile(),
   prewarm: z.boolean().default(false).volatile(),
   language: z.union(['auto', 'zh', 'en']).default('auto').volatile(),
 })
