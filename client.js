@@ -636,8 +636,12 @@ window.__ModuleLoader__.load({
       return tab
     }
 
-    /** Ensure a terminal tab exists for this session, creating the PTY at the target size. */
-    async function ensureTerminalTab(context, sessionId, rect) {
+    /**
+     * Open a terminal tab and float it at the given rectangle. Everything after
+     * the last async step runs synchronously, so the panel is already floating
+     * before React commits the tab's temporary docked placement.
+     */
+    async function openFloatedTerminal(context, sessionId, rect) {
       const { ctx, sidebar, takePrewarmed, signal } = context
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
@@ -651,25 +655,31 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
+      // The sidebar may have been opened while the terminal was being created;
+      // snapshot its state as late as possible before touching the layout.
+      const wasExpanded = sidebar.isExpanded()
       const tab = openTerminalTab(ctx, sidebar, sessionId, id)
       if (tab === undefined) {
         void closeTerminal(ctx, sessionId, id)
         return undefined
       }
+      floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
       return tab
     }
 
     /**
      * Float a terminal at the given rectangle, remember it, and restore the
-     * sidebar's expansion. `sidebar.float()` expands the docked column as a side
-     * effect, so a column the person had collapsed is collapsed again here.
+     * sidebar's expansion. A tab that was just opened docked expanded the
+     * column; collapse it before floating so DSH never settles an expanded empty
+     * root (which would seed a default page) and never renders an intermediate
+     * open state.
      */
     function floatAndRemember(context, sessionId, tabId, rect, wasExpanded) {
       const { sidebar, concealState } = context
+      if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
       sidebar.float(tabId, rect)
       rememberPanel(context, sessionId, tabId, rect)
       concealState.forget(sessionId)
-      if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
       whenFloated(tabId, element => panel.removeChrome(element))
     }
 
@@ -700,7 +710,6 @@ window.__ModuleLoader__.load({
     async function toggleBottom(context, target) {
       const { ctx, sidebar, bottomState, concealState } = context
       const sessionId = target.sessionId
-      const wasExpanded = sidebar.isExpanded()
       const recorded = bottomState.get(sessionId)
       const terminals = await liveTerminalTabs(ctx, sessionId, terminalTabsOf(sidebar, sessionId))
       let tab = recorded ? terminals.find(candidate => candidate.id === recorded.tabId) : undefined
@@ -736,19 +745,20 @@ window.__ModuleLoader__.load({
           concealState.remember(sessionId, tab.id)
           return
         }
+        const wasExpanded = sidebar.isExpanded()
         floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
         return
       }
-      const created = await ensureTerminalTab(context, sessionId, rect)
+      const created = await openFloatedTerminal(context, sessionId, rect)
       if (created === undefined) {
         const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
+        const wasExpanded = sidebar.isExpanded()
         sidebar.openTabFromTarget(TERMINAL, target)
         const fallback = newTerminalTab(sidebar, sessionId, before)
         if (fallback === undefined) return
         floatAndRemember(context, sessionId, fallback.id, rect, wasExpanded)
         return
       }
-      floatAndRemember(context, sessionId, created.id, rect, wasExpanded)
     }
 
     /**

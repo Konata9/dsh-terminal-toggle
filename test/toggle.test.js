@@ -454,6 +454,7 @@ function buildEnv(opts = {}) {
   plugin.apply(ctx, config)
   return {
     command,
+    sidebar,
     state,
     tabs,
     cleanups,
@@ -529,6 +530,35 @@ test('bottom: no terminal creates at the panel grid, floats it, and restores the
   assert.ok(created.cols * 13 * 0.75 <= rect.width - 15, 'created grid fits the panel width')
   assert.ok(!env.state.calls.some(call => call.startsWith('openTabFromTarget')))
   assert.equal(env.remoteCalls.environment, 1, 'one environment probe for the new terminal')
+})
+
+test('bottom: a new terminal opens, collapses and floats in one turn', async () => {
+  const env = buildEnv({ tabs: [], expanded: false })
+  const openTab = env.sidebar.openTab
+  let floatedInSameTurn = false
+  env.sidebar.openTab = (kind, options) => {
+    const tab = openTab(kind, options)
+    queueMicrotask(() => {
+      floatedInSameTurn = floatRegistry.has(tab.id)
+    })
+    return tab
+  }
+  await env.run()
+  await flush()
+  assert.equal(floatedInSameTurn, true, 'the panel floats before the next microtask')
+  const calls = env.state.calls
+  const opened = calls.findIndex(call => call.startsWith('openTab:'))
+  const collapsed = calls.indexOf('toggleExpanded')
+  const floated = calls.findIndex(call => call.startsWith('float:'))
+  assert.ok(opened >= 0 && collapsed > opened && floated > collapsed, 'collapse happens before float')
+})
+
+test('bottom: opening a terminal keeps an already-expanded sidebar open', async () => {
+  const env = buildEnv({ tabs: [], expanded: true })
+  await env.run()
+  assert.ok(floatRegistry.has(env.tabs[0].id))
+  assert.equal(env.state.expanded, true)
+  assert.ok(!env.state.calls.includes('toggleExpanded'))
 })
 
 test('bottom: docked terminal floats to the bottom', async () => {
