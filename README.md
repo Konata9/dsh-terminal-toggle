@@ -107,8 +107,14 @@ allow `Mod+J`); bind an allowed combination there manually.
 ## Limitations
 
 - The bottom panel is a **floating overlay**: it sits above the conversation and
-  does not push the conversation up. You can drag and resize it; the last rectangle
-  is remembered for the next show.
+  does not push the conversation up. Its width follows the conversation column,
+  so the left and right menus stay uncovered; you can drag and resize it, and the
+  vertical placement you leave behind is remembered for the next show.
+- The panel's width is re-measured every time it opens, including from hidden,
+  so opening or closing a menu while it is hidden is picked up. While the panel
+  stays open a menu change is not followed until the next toggle.
+- A terminal whose shell has exited is not toggled back to: the shortcut opens a
+  new terminal instead and leaves the exited tab open, so its output is kept.
 - Closing the bottom panel slides it down through the bottom edge and leaves it
   floated but out of sight (hidden, not focusable). The right sidebar's
   open/closed state and its other tabs are not changed, and the shell process is
@@ -131,8 +137,10 @@ allow `Mod+J`); bind an allowed combination there manually.
   it until the range is reviewed.
 - Hiding the bottom panel in place relies on dockkit's floating-pane DOM markers
   (`[data-dockkit-float]` and the tab title's `[data-sidebar-right-tab]`) and on
-  inline styles written to that pane. These are internal to DSH; a DSH update that
-  changes them would break hiding until this plugin is updated.
+  inline styles written to that pane. Its width is read from the conversation
+  column's own element (`[data-conversation-content]`). These are internal to
+  DSH; a DSH update that changes them would break hiding or the column width
+  until this plugin is updated.
 
 ## Compatibility
 

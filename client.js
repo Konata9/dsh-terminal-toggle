@@ -112,23 +112,48 @@ window.__ModuleLoader__.load({
       return Math.max(min, Math.min(value, max))
     }
 
-    /** Keep a remembered rectangle inside the current viewport. */
-    function clampRect(rect, width, height) {
-      const boxWidth = Math.min(rect.width, width)
-      const boxHeight = Math.min(rect.height, height)
-      return {
-        x: clamp(rect.x, 0, Math.max(0, width - boxWidth)),
-        y: clamp(rect.y, 0, Math.max(0, height - boxHeight)),
-        width: boxWidth,
-        height: boxHeight,
-      }
+    /**
+     * The conversation column's horizontal extent, read from the rendered
+     * conversation body. Its box spans the centre column, so anchoring the panel
+     * to it keeps the left and right menus uncovered without measuring either.
+     * Embedded conversations (a sidebar chat) and anything inside the right
+     * column are never the anchor.
+     * @returns the column's left edge and width, or undefined when unreadable.
+     */
+    function conversationRect(viewportWidth) {
+      const doc = globalThis.document
+      if (!doc || typeof doc.querySelector !== 'function') return undefined
+      try {
+        const body = doc.querySelector("[data-conversation-content]:not([data-conversation-variant='embedded'])")
+        if (!body || typeof body.getBoundingClientRect !== 'function') return undefined
+        if (typeof body.closest === 'function' && body.closest('[data-rightbar-col]')) return undefined
+        const box = body.getBoundingClientRect()
+        const x = box.left
+        const width = box.width
+        if (!Number.isFinite(x) || !Number.isFinite(width)) return undefined
+        if (!(width > 0) || x < 0 || x >= viewportWidth) return undefined
+        return { x, width }
+      } catch (_columnUnavailable) { return undefined }
     }
 
-    /** Bottom-anchored, full-width rectangle; reuses a remembered rectangle when present. */
-    function bottomRect(width, height, cached) {
-      if (cached && cached.width > 0 && cached.height > 0) return clampRect(cached, width, height)
-      const h = Math.max(PANEL_MIN_HEIGHT, Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)))
-      return { x: 0, y: Math.max(0, height - h), width, height: h }
+    /**
+     * Bottom-anchored rectangle across the conversation column. Width always
+     * follows the column; a remembered rectangle only contributes its vertical
+     * placement, so a height the person dragged is kept.
+     */
+    function bottomRect(column, height, cached) {
+      const boxHeight = cached && cached.height > 0
+        ? Math.min(cached.height, height)
+        : Math.max(PANEL_MIN_HEIGHT, Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)))
+      const y = cached && cached.height > 0
+        ? clamp(cached.y, 0, Math.max(0, height - boxHeight))
+        : Math.max(0, height - boxHeight)
+      return { x: column.x, y, width: column.width, height: boxHeight }
+    }
+
+    /** A measured rectangle re-anchored to the conversation column. */
+    function inColumn(rect, column) {
+      return { x: column.x, y: rect.y, width: column.width, height: rect.height }
     }
 
     /**
@@ -243,6 +268,18 @@ window.__ModuleLoader__.load({
           element.removeAttribute('aria-hidden')
           element.inert = false
         } catch (_revealFailed) { /* nothing to undo */ }
+      },
+      /**
+       * Re-apply the column width to a panel that is already floating.
+       * `sidebar.float()` leaves a floating tab alone, so the resting box is
+       * written inline instead; dockkit's own gesture writes take over while the
+       * person drags, and the next open re-applies this again.
+       */
+      resize(element, column) {
+        try {
+          element.style.left = column.x + 'px'
+          element.style.width = column.width + 'px'
+        } catch (_resizeFailed) { /* the committed rectangle stays */ }
       },
       isHidden(element) {
         return !!(element && element.style && element.style.visibility === 'hidden')
@@ -381,6 +418,43 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Terminal ids of this Session that still have a running process. A shell
+     * that exited leaves its tab open, so an exited terminal is not something to
+     * toggle back to. An unreadable list stays unknown rather than declaring
+     * every tab dead.
+     */
+    async function runningTerminalIds(ctx, sessionId) {
+      try {
+        const remote = ctx.remote && ctx.remote.terminal
+        if (!remote || typeof remote.list !== 'function') return undefined
+        const result = await remote.list(sessionId)
+        if (!result || result.ok !== true || !Array.isArray(result.value)) return undefined
+        return new Set(result.value.filter(info => info && info.state === 'running').map(info => info.id))
+      } catch (_listUnavailable) { return undefined }
+    }
+
+    /** The terminal a tab is bound to in this window, when the binding is known. */
+    function boundTerminalId(ctx, sessionId, tab) {
+      const terminals = ctx.webTerminals
+      if (!terminals || typeof terminals.boundTerminal !== 'function') return undefined
+      try { return terminals.boundTerminal(sessionId, tab.contentId) } catch (_bindingUnavailable) { return undefined }
+    }
+
+    /**
+     * Terminal tabs whose process is still running. A tab with no known binding
+     * is kept: its state is unknown, and refusing it would strand a live
+     * terminal.
+     */
+    async function liveTerminalTabs(ctx, sessionId, tabs) {
+      const running = await runningTerminalIds(ctx, sessionId)
+      if (running === undefined) return tabs
+      return tabs.filter(tab => {
+        const id = boundTerminalId(ctx, sessionId, tab)
+        return id === undefined || running.has(id)
+      })
+    }
+
+    /**
      * Create the PTY ourselves at the destination size, then let the tab's view
      * adopt it by identity. This skips the view's full shell discovery and the
      * second discovery inside create, and keeps the first snapshot inside the
@@ -479,11 +553,11 @@ window.__ModuleLoader__.load({
      * no terminal means creating one and floating it.
      */
     async function toggleBottom(context, target) {
-      const { sidebar, bottomState, concealState } = context
+      const { ctx, sidebar, bottomState, concealState } = context
       const sessionId = target.sessionId
       const wasExpanded = sidebar.isExpanded()
       const recorded = bottomState.get(sessionId)
-      const terminals = sidebar.tabsIn(sessionId).filter(tab => tab.kind === TERMINAL)
+      const terminals = await liveTerminalTabs(ctx, sessionId, sidebar.tabsIn(sessionId).filter(tab => tab.kind === TERMINAL))
       let tab = recorded ? terminals.find(candidate => candidate.id === recorded.tabId) : undefined
       if (!tab) {
         const active = sidebar.active()
@@ -492,21 +566,23 @@ window.__ModuleLoader__.load({
       const view = globalThis.window || globalThis
       const width = view.innerWidth || DEFAULT_WIDTH
       const height = view.innerHeight || DEFAULT_HEIGHT
+      const column = conversationRect(width) || { x: 0, width }
       const cached = tab && recorded && recorded.tabId === tab.id ? saneRect(recorded.rect, width, height) : undefined
-      const rect = bottomRect(width, height, cached)
+      const rect = bottomRect(column, height, cached)
       if (tab) {
         const floated = floatPaneOf(tab.id)
         if (floated) {
           if (panel.isHidden(floated.element)) {
             panel.show(floated.element)
+            panel.resize(floated.element, column)
             concealState.forget(sessionId)
-            bottomState.set(sessionId, { tabId: tab.id, rect: cached || saneRect(floated.rect, width, height) || rect })
+            bottomState.set(sessionId, { tabId: tab.id, rect: inColumn(cached || saneRect(floated.rect, width, height) || rect, column) })
             await animatePanel(floated.element, false)
             panel.focus(floated.element)
             return
           }
           const live = saneRect(floated.rect, width, height) || cached || rect
-          bottomState.set(sessionId, { tabId: tab.id, rect: live })
+          bottomState.set(sessionId, { tabId: tab.id, rect: inColumn(live, column) })
           const animation = await animatePanel(floated.element, true)
           panel.hide(floated.element)
           if (animation && typeof animation.cancel === 'function') animation.cancel()
@@ -585,7 +661,8 @@ window.__ModuleLoader__.load({
             const entry = { id: undefined, pending: undefined }
             entries.set(onScreen, entry)
             const view = globalThis.window || globalThis
-            const rect = bottomRect(view.innerWidth || DEFAULT_WIDTH, view.innerHeight || DEFAULT_HEIGHT)
+            const width = view.innerWidth || DEFAULT_WIDTH
+            const rect = bottomRect(conversationRect(width) || { x: 0, width }, view.innerHeight || DEFAULT_HEIGHT)
             entry.pending = createTerminal(ctx, onScreen, rect, signal).then((id) => {
               if (entries.get(onScreen) !== entry) {
                 if (id !== undefined) void closeTerminal(ctx, onScreen, id)

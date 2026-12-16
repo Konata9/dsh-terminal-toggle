@@ -16,6 +16,7 @@ const blurCalls = []
 const storage = new Map()
 const frames = []
 let reduceMotion = false
+let conversationAnchor = undefined
 let captured = null
 
 globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length }
@@ -34,6 +35,13 @@ globalThis.document = {
   activeElement: null,
   documentElement: {},
   querySelector(selector) {
+    if (selector.includes('data-conversation-content')) {
+      if (!conversationAnchor) return null
+      return {
+        getBoundingClientRect: () => ({ left: conversationAnchor.left, width: conversationAnchor.width }),
+        closest: (sel) => (sel === '[data-rightbar-col]' && conversationAnchor.inRightbar ? {} : null),
+      }
+    }
     const match = /\[data-sidebar-right-tab="([^"]*)"\]/.exec(selector)
     const entry = match && floatRegistry.get(match[1])
     if (!entry) return null
@@ -125,10 +133,23 @@ function buildEnv(opts = {}) {
   if (opts.concealed) storage.set('dsh.terminal-toggle.concealed.v1', JSON.stringify(opts.concealed))
   globalThis.document.activeElement = null
   reduceMotion = !!opts.reduceMotion
-  const tabs = (opts.tabs || []).map(tab => ({ ...tab }))
+  conversationAnchor = opts.column === undefined
+    ? undefined
+    : { left: opts.column.left, width: opts.column.width, inRightbar: !!opts.column.inRightbar }
+  const tabs = (opts.tabs || []).map(tab => ({ ...tab, contentId: tab.contentId ?? 'c-' + tab.id }))
   const hostTerminals = []
   const bindCalls = []
-  const remoteCalls = { environment: 0, create: [], close: [], shells: 0, recover: [] }
+  const bindings = new Map()
+  const exitedIds = new Set(opts.exited || [])
+  for (const [tabId, terminalId] of Object.entries(opts.bindings || {})) {
+    bindings.set('c-' + tabId, terminalId)
+    hostTerminals.push({
+      id: terminalId, title: 'zsh', cwd: '/w', cols: 80, rows: 24,
+      state: 'running', exitCode: null, origin: 'user', control: 'user',
+      shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
+    })
+  }
+  const remoteCalls = { environment: 0, create: [], close: [], shells: 0, recover: [], list: 0 }
   const timers = []
   const state = {
     expanded: opts.expanded ?? false,
@@ -231,6 +252,14 @@ function buildEnv(opts = {}) {
         remoteCalls.shells += 1
         return { ok: true, value: [] }
       },
+      async list() {
+        remoteCalls.list += 1
+        if (opts.listFails) return { ok: false, error: { message: 'list failed' } }
+        return {
+          ok: true,
+          value: hostTerminals.map(info => (exitedIds.has(info.id) ? { ...info, state: 'exited', exitCode: 0 } : { ...info })),
+        }
+      },
     },
   }
   const webTerminals = {
@@ -240,6 +269,10 @@ function buildEnv(opts = {}) {
     },
     bind(sessionId, contentId, id) {
       bindCalls.push({ sessionId, contentId, id })
+      bindings.set(contentId, id)
+    },
+    boundTerminal(sessionId, contentId) {
+      return bindings.get(contentId)
     },
   }
   const config = {
@@ -428,6 +461,101 @@ test('bottom: a rectangle recorded before the window shrank is replaced, not reu
   floatRegistry.delete('t1') // dock it by hand
   await env.run() // show: re-float with the rectangle recorded at 300px
   assert.deepEqual(floatRegistry.get('t1').rect, { x: 0, y: 140, width: 1200, height: 160 })
+})
+
+test('bottom: the panel spans the conversation column, leaving both menus uncovered', async () => {
+  const env = buildEnv({ tabs: [], expanded: false, column: { left: 260, width: 640 } })
+  await env.run()
+  const rect = floatRegistry.get(env.tabs[0].id).rect
+  assert.equal(rect.x, 260)
+  assert.equal(rect.width, 640)
+  const created = env.remoteCalls.create[0]
+  assert.ok(created.cols * 13 * 0.75 <= 640 - 15, 'the created grid fits the column width')
+})
+
+test('bottom: a conversation inside the right column is not the anchor', async () => {
+  const env = buildEnv({ tabs: [], expanded: false, column: { left: 700, width: 400, inRightbar: true } })
+  await env.run()
+  const rect = floatRegistry.get(env.tabs[0].id).rect
+  assert.equal(rect.x, 0, 'falls back to the viewport')
+  assert.equal(rect.width, 1200)
+})
+
+test('bottom: a remembered height is kept while the width follows the column', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, column: { left: 260, width: 640 } })
+  await env.run() // float
+  const entry = floatRegistry.get('t1')
+  const resized = { x: 260, y: 400, width: 640, height: 400 }
+  entry.rect = resized
+  entry.element = makeFloatElement(entry.paneId, resized)
+  await env.run() // hide: records the live rectangle
+  floatRegistry.delete('t1') // the person docks the panel back by hand
+  await env.run() // show: re-floats
+  const rect = floatRegistry.get('t1').rect
+  assert.equal(rect.x, 260)
+  assert.equal(rect.width, 640)
+  assert.equal(rect.y, 400)
+  assert.equal(rect.height, 400, 'the dragged height is remembered')
+})
+
+test('bottom: opening a concealed panel re-applies the current column width', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, column: { left: 260, width: 640 } })
+  await env.run() // float
+  await env.run() // conceal
+  const element = floatRegistry.get('t1').element
+  assert.equal(element.style.visibility, 'hidden')
+  conversationAnchor = { left: 300, width: 500, inRightbar: false } // a menu opened while hidden
+  await env.run() // open
+  assert.equal(element.style.left, '300px')
+  assert.equal(element.style.width, '500px')
+})
+
+test('prewarm creates the terminal at the conversation column width', async () => {
+  const env = buildEnv({ tabs: [], prewarm: true, mounted: 's1', column: { left: 260, width: 640 } })
+  env.fireTimer()
+  await flush()
+  const created = env.remoteCalls.create[0]
+  assert.ok(created.cols * 13 * 0.75 <= 640 - 15, 'the prewarmed grid fits the column width')
+})
+
+test('bottom: an exited terminal is not reused; a new one is opened', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }], expanded: false,
+    bindings: { t1: 'term-old' }, exited: ['term-old'],
+  })
+  await env.run()
+  assert.equal(env.remoteCalls.create.length, 1, 'a new terminal was created')
+  assert.equal(env.tabs.length, 2, 'the exited tab stays open beside the new one')
+  const created = env.tabs.find(tab => tab.kind === 'terminal' && tab.id !== 't1')
+  assert.ok(created, 'a new terminal tab exists')
+  assert.ok(floatRegistry.has(created.id), 'the new terminal is floated')
+  assert.ok(!floatRegistry.has('t1'), 'the exited panel was not floated')
+})
+
+test('bottom: a running terminal is still reused', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, bindings: { t1: 'term-live' } })
+  await env.run()
+  assert.equal(env.remoteCalls.create.length, 0, 'no terminal was created')
+  assert.ok(floatRegistry.has('t1'))
+})
+
+test('bottom: a dead remembered terminal falls back to a live one', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }, { id: 't2', kind: 'terminal' }],
+    expanded: true, activeId: 't1',
+    bindings: { t1: 'term-dead', t2: 'term-live' }, exited: ['term-dead'],
+  })
+  await env.run() // t1 is dead, so t2 is floated instead of creating one
+  assert.equal(env.remoteCalls.create.length, 0)
+  assert.ok(floatRegistry.has('t2'))
+  assert.ok(!floatRegistry.has('t1'))
+})
+
+test('bottom: an unreadable terminal list keeps the existing tab', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, bindings: { t1: 'term-live' }, listFails: true })
+  await env.run()
+  assert.equal(env.remoteCalls.create.length, 0, 'an unknown state never strands a live terminal')
+  assert.ok(floatRegistry.has('t1'))
 })
 
 test('a concealed panel is re-hidden after a reload', () => {
