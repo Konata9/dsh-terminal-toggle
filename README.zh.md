@@ -12,11 +12,11 @@ DSH 自带右侧栏终端及其快捷键（「新建终端」默认绑定 `Ctrl+
 **切换终端**命令，绑定 `⌘/Ctrl+J`：把终端作为底部面板显示或隐藏，而不是每按一次就新建一个。
 面板隐藏时 shell 继续运行；右侧栏的展开状态及其他标签不会被改变。
 
-| 终端状态 | 按下 `⌘/Ctrl+J` |
-| --- | --- |
-| 已浮在底部 | 向下滑出并原地隐藏面板（进程保留，右侧栏不受影响）。 |
-| 停靠在右侧栏 | 浮出为贴底、铺满宽度的面板。 |
-| 没有终端标签 | 新建一个按面板尺寸创建的终端并浮出。 |
+| 终端状态     | 按下 `⌘/Ctrl+J`                                      |
+| ------------ | ---------------------------------------------------- |
+| 已浮在底部   | 向下滑出并原地隐藏面板（进程保留，右侧栏不受影响）。 |
+| 停靠在右侧栏 | 浮出为贴底、铺满宽度的面板。                         |
+| 没有终端标签 | 新建一个按面板尺寸创建的终端并浮出。                 |
 
 内置的 `Ctrl+\``（新建终端）以及右侧栏终端自带的快捷键均不受影响。
 
@@ -49,8 +49,8 @@ dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
 ```yaml
 - id: terminal-toggle
   config:
-    prewarm: true      # 默认 false
-    language: auto     # auto | zh | en
+    prewarm: true # 默认 false
+    language: auto # auto | zh | en
 ```
 
 profile 中的补丁会整段替换该行的 `config`，需要保留的字段要一并写出。
@@ -115,8 +115,16 @@ Desktop 的 macOS/Windows/Linux。
 纯 JavaScript，无构建步骤。
 
 ```sh
-node --test
+node --test          # 单元测试
+npm run lint         # ESLint（flat config）
+npm run format:check # Prettier 检查
+npm run format       # 用 Prettier 重写
+npm run check        # lint + 格式检查 + 测试
 ```
+
+格式由 Prettier（`.prettierrc.json`）负责，正确性规则由 ESLint
+（`eslint.config.js`，配合 `eslint-config-prettier`）负责；`.editorconfig`
+保持编辑器一致。
 
 ## 许可证
 

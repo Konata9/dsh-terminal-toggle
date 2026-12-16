@@ -16,11 +16,11 @@ panel instead of spawning a new one every press. The shell keeps running while
 the panel is hidden; the right sidebar's open state and other tabs are not
 changed.
 
-| Terminal state | Press `Cmd/Ctrl+J` |
-| --- | --- |
-| Floated at the bottom | Slide the panel down and keep it hidden in place (process alive, right sidebar untouched). |
-| Docked in the right sidebar | Float it out as a full-width bottom panel. |
-| No terminal tab | Create one sized for the panel and float it. |
+| Terminal state              | Press `Cmd/Ctrl+J`                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------ |
+| Floated at the bottom       | Slide the panel down and keep it hidden in place (process alive, right sidebar untouched). |
+| Docked in the right sidebar | Float it out as a full-width bottom panel.                                                 |
+| No terminal tab             | Create one sized for the panel and float it.                                               |
 
 `Ctrl+\`` (the built-in **New terminal**) and the right-sidebar terminal's own
 shortcuts are left untouched.
@@ -56,8 +56,8 @@ restart. You can also set them in your profile's `cordis.patch.yml`:
 ```yaml
 - id: terminal-toggle
   config:
-    prewarm: true      # default false
-    language: auto     # auto | zh | en
+    prewarm: true # default false
+    language: auto # auto | zh | en
 ```
 
 A profile patch replaces the row's `config` wholesale, so restate every field
@@ -156,8 +156,16 @@ declared for Desktop macOS/Windows/Linux only.
 Plain JavaScript, no build step.
 
 ```sh
-node --test
+node --test          # unit tests
+npm run lint         # ESLint (flat config)
+npm run format:check # Prettier check
+npm run format       # rewrite with Prettier
+npm run check        # lint + format check + tests
 ```
+
+Prettier (`.prettierrc.json`) owns formatting and ESLint (`eslint.config.js`,
+with `eslint-config-prettier`) owns correctness rules; `.editorconfig` keeps
+editors consistent.
 
 ## License
 

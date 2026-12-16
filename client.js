@@ -36,9 +36,11 @@ window.__ModuleLoader__.load({
         command: 'Toggle terminal',
         noSession: 'Select a session first',
         summary: 'Cmd/Ctrl+J toggles the terminal.',
-        panelHint: 'The terminal opens as a full-width panel floated to the bottom of the window. Closing it slides it out of sight while the shell keeps running; the right sidebar\'s open state and its other tabs are not changed.',
+        panelHint:
+          "The terminal opens as a full-width panel floated to the bottom of the window. Closing it slides it out of sight while the shell keeps running; the right sidebar's open state and its other tabs are not changed.",
         prewarm: 'Prewarm terminal',
-        prewarmHint: 'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
+        prewarmHint:
+          'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
         save: 'Save',
         saved: 'Saved',
         saveFailed: 'Save failed. Try again.',
@@ -50,13 +52,15 @@ window.__ModuleLoader__.load({
         languageAuto: 'Follow DSH',
         languageZh: '中文',
         languageEn: 'English',
-        languageHint: 'Follow DSH uses the app language (Settings → General → Language). Pick 中文 or English to override it for this plugin only.',
+        languageHint:
+          'Follow DSH uses the app language (Settings → General → Language). Pick 中文 or English to override it for this plugin only.',
       },
       zh: {
         command: '切换终端',
         noSession: '请先选择会话',
         summary: '⌘/Ctrl+J 切换终端。',
-        panelHint: '终端作为贴住窗口底部、铺满宽度的面板浮出；关闭时向下滑出并原地隐藏，shell 继续运行，不改变右侧栏的展开状态及其他标签。',
+        panelHint:
+          '终端作为贴住窗口底部、铺满宽度的面板浮出；关闭时向下滑出并原地隐藏，shell 继续运行，不改变右侧栏的展开状态及其他标签。',
         prewarm: '预热终端',
         prewarmHint: '为当前屏幕上的会话预先启动一个隐藏终端，首次打开更快。会话打开期间会占用一个 shell。',
         save: '保存',
@@ -100,7 +104,7 @@ window.__ModuleLoader__.load({
       bytes[6] = (bytes[6] & 0x0f) | 0x40
       bytes[8] = (bytes[8] & 0x3f) | 0x80
       const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
-      return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
     }
 
     function clamp(value, min, max) {
@@ -128,7 +132,9 @@ window.__ModuleLoader__.load({
         if (!Number.isFinite(x) || !Number.isFinite(width)) return undefined
         if (!(width > 0) || x < 0 || x >= viewportWidth) return undefined
         return { x, width }
-      } catch (_columnUnavailable) { return undefined }
+      } catch (_columnUnavailable) {
+        return undefined
+      }
     }
 
     /** A measured rectangle re-anchored to the conversation column. */
@@ -142,12 +148,17 @@ window.__ModuleLoader__.load({
      * placement, so a height the person dragged is kept.
      */
     function bottomRect(column, height, cached) {
-      const boxHeight = cached && cached.height > 0
-        ? Math.min(cached.height, height)
-        : Math.max(PANEL_MIN_HEIGHT, Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)))
-      const y = cached && cached.height > 0
-        ? clamp(cached.y, 0, Math.max(0, height - boxHeight))
-        : Math.max(0, height - boxHeight)
+      const boxHeight =
+        cached && cached.height > 0
+          ? Math.min(cached.height, height)
+          : Math.max(
+              PANEL_MIN_HEIGHT,
+              Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)),
+            )
+      const y =
+        cached && cached.height > 0
+          ? clamp(cached.y, 0, Math.max(0, height - boxHeight))
+          : Math.max(0, height - boxHeight)
       return inColumn({ y, height: boxHeight }, column)
     }
 
@@ -169,7 +180,9 @@ window.__ModuleLoader__.load({
         const snapshot = theme && typeof theme.getTheme === 'function' ? theme.getTheme() : undefined
         const size = snapshot && snapshot.fontSizes && snapshot.fontSizes.terminal
         if (typeof size === 'number' && size > 0) return size
-      } catch (_themeUnavailable) { /* fall through to the default */ }
+      } catch (_themeUnavailable) {
+        /* fall through to the default */
+      }
       return DEFAULT_FONT_SIZE
     }
 
@@ -177,7 +190,9 @@ window.__ModuleLoader__.load({
       try {
         const value = globalThis.localStorage ? globalThis.localStorage.getItem(SHELL_KEY) : null
         return typeof value === 'string' && value !== '' ? value : undefined
-      } catch (_storageUnavailable) { return undefined }
+      } catch (_storageUnavailable) {
+        return undefined
+      }
     }
 
     /**
@@ -190,16 +205,18 @@ window.__ModuleLoader__.load({
     function floatPaneOf(tabId) {
       const doc = globalThis.document
       if (!doc || typeof doc.querySelector !== 'function') return undefined
-      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(tabId)
-        : String(tabId).replace(/["\\]/g, '\\$&')
-      const marker = doc.querySelector('[data-dockkit-float] [data-sidebar-right-tab="' + escaped + '"]')
+      const escaped =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(tabId)
+          : String(tabId).replace(/["\\]/g, '\\$&')
+      const marker = doc.querySelector(`[data-dockkit-float] [data-sidebar-right-tab="${escaped}"]`)
       const pane = marker && typeof marker.closest === 'function' ? marker.closest('[data-dockkit-float]') : undefined
       const paneId = pane && pane.dataset ? pane.dataset.dockkitFloat : undefined
       if (!pane || !paneId) return undefined
-      const box = typeof pane.getBoundingClientRect === 'function'
-        ? pane.getBoundingClientRect()
-        : { x: 0, y: 0, width: 0, height: 0 }
+      const box =
+        typeof pane.getBoundingClientRect === 'function'
+          ? pane.getBoundingClientRect()
+          : { x: 0, y: 0, width: 0, height: 0 }
       return {
         paneId,
         element: pane,
@@ -210,26 +227,44 @@ window.__ModuleLoader__.load({
     function prefersReducedMotion() {
       const view = globalThis.window
       try {
-        return !!(view && typeof view.matchMedia === 'function' && view.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      } catch (_mediaUnavailable) { return false }
+        return !!(
+          view &&
+          typeof view.matchMedia === 'function' &&
+          view.matchMedia('(prefers-reduced-motion: reduce)').matches
+        )
+      } catch (_mediaUnavailable) {
+        return false
+      }
     }
 
     /** Slide a floating panel out through the bottom or back up; resolves when done or timed out. */
     async function animatePanel(element, away) {
       if (!element || typeof element.animate !== 'function' || prefersReducedMotion()) return undefined
       const keyframes = away
-        ? [{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(100%)', opacity: 0 }]
-        : [{ transform: 'translateY(100%)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }]
+        ? [
+            { transform: 'translateY(0)', opacity: 1 },
+            { transform: 'translateY(100%)', opacity: 0 },
+          ]
+        : [
+            { transform: 'translateY(100%)', opacity: 0 },
+            { transform: 'translateY(0)', opacity: 1 },
+          ]
       let animation
       try {
-        animation = element.animate(keyframes, away
-          ? { duration: ANIMATION_MS, easing: 'ease-in', fill: 'forwards' }
-          : { duration: ANIMATION_MS, easing: 'ease-out' })
-      } catch (_animationUnavailable) { return undefined }
+        animation = element.animate(
+          keyframes,
+          away
+            ? { duration: ANIMATION_MS, easing: 'ease-in', fill: 'forwards' }
+            : { duration: ANIMATION_MS, easing: 'ease-out' },
+        )
+      } catch (_animationUnavailable) {
+        return undefined
+      }
       let timer
       try {
-        const done = animation && animation.finished ? Promise.resolve(animation.finished).catch(() => {}) : Promise.resolve()
-        const timeout = new Promise((resolve) => {
+        const done =
+          animation && animation.finished ? Promise.resolve(animation.finished).catch(() => {}) : Promise.resolve()
+        const timeout = new Promise(resolve => {
           timer = setTimeout(resolve, ANIMATION_TIMEOUT_MS)
           if (timer && typeof timer.unref === 'function') timer.unref()
         })
@@ -254,7 +289,9 @@ window.__ModuleLoader__.load({
           element.style.visibility = 'hidden'
           element.setAttribute('aria-hidden', 'true')
           element.inert = true
-        } catch (_concealFailed) { /* a detached element needs no concealment */ }
+        } catch (_concealFailed) {
+          /* a detached element needs no concealment */
+        }
       },
       show(element) {
         try {
@@ -262,7 +299,9 @@ window.__ModuleLoader__.load({
           element.style.visibility = ''
           element.removeAttribute('aria-hidden')
           element.inert = false
-        } catch (_revealFailed) { /* nothing to undo */ }
+        } catch (_revealFailed) {
+          /* nothing to undo */
+        }
       },
       /**
        * Re-apply the column width to a panel that is already floating.
@@ -272,9 +311,11 @@ window.__ModuleLoader__.load({
        */
       resize(element, column) {
         try {
-          element.style.left = column.x + 'px'
-          element.style.width = column.width + 'px'
-        } catch (_resizeFailed) { /* the committed rectangle stays */ }
+          element.style.left = `${column.x}px`
+          element.style.width = `${column.width}px`
+        } catch (_resizeFailed) {
+          /* the committed rectangle stays */
+        }
       },
       /**
        * Take dockkit's dock button and corner resize grip out of the page: this
@@ -291,7 +332,9 @@ window.__ModuleLoader__.load({
             const control = element.querySelector(selector)
             if (control && typeof control.remove === 'function') control.remove()
           }
-        } catch (_removeFailed) { /* the header keeps its controls */ }
+        } catch (_removeFailed) {
+          /* the header keeps its controls */
+        }
       },
       isHidden(element) {
         return !!(element && element.style && element.style.visibility === 'hidden')
@@ -299,15 +342,24 @@ window.__ModuleLoader__.load({
       blur(element) {
         try {
           const active = globalThis.document && globalThis.document.activeElement
-          if (active && typeof element.contains === 'function' && element.contains(active)
-            && typeof active.blur === 'function') active.blur()
-        } catch (_blurFailed) { /* focus stays where it is */ }
+          if (
+            active &&
+            typeof element.contains === 'function' &&
+            element.contains(active) &&
+            typeof active.blur === 'function'
+          )
+            active.blur()
+        } catch (_blurFailed) {
+          /* focus stays where it is */
+        }
       },
       focus(element) {
         try {
           const input = typeof element.querySelector === 'function' ? element.querySelector('.xterm textarea') : null
           if (input && typeof input.focus === 'function') input.focus({ preventScroll: true })
-        } catch (_focusFailed) { /* the person can click the terminal */ }
+        } catch (_focusFailed) {
+          /* the person can click the terminal */
+        }
       },
     }
 
@@ -330,20 +382,28 @@ window.__ModuleLoader__.load({
         const raw = globalThis.localStorage ? globalThis.localStorage.getItem(CONCEALED_KEY) : null
         const parsed = raw === null ? undefined : JSON.parse(raw)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed
-      } catch (_storageUnavailable) { stored = {} }
+      } catch (_storageUnavailable) {
+        stored = {}
+      }
       const persist = () => {
         try {
           if (globalThis.localStorage) globalThis.localStorage.setItem(CONCEALED_KEY, JSON.stringify(stored))
-        } catch (_storageUnavailable) { /* the state stays in memory for this page */ }
+        } catch (_storageUnavailable) {
+          /* the state stays in memory for this page */
+        }
       }
       const listed = (sessionId, tabId) => {
         const inventory = sidebar.openTabs
         if (!inventory || typeof inventory.getSnapshot !== 'function') return false
-        return inventory.getSnapshot().some(entry => entry.sessionId === sessionId
-          && entry.tabId === tabId && entry.kind === TERMINAL)
+        return inventory
+          .getSnapshot()
+          .some(entry => entry.sessionId === sessionId && entry.tabId === tabId && entry.kind === TERMINAL)
       }
-      const remember = (sessionId, tabId) => { stored[sessionId] = tabId; persist() }
-      const forget = (sessionId) => {
+      const remember = (sessionId, tabId) => {
+        stored[sessionId] = tabId
+        persist()
+      }
+      const forget = sessionId => {
         if (!Object.hasOwn(stored, sessionId)) return
         delete stored[sessionId]
         persist()
@@ -352,7 +412,10 @@ window.__ModuleLoader__.load({
       const enforce = () => {
         if (Object.keys(stored).length === 0) return
         for (const [sessionId, tabId] of Object.entries(stored)) {
-          if (!listed(sessionId, tabId)) { forget(sessionId); continue }
+          if (!listed(sessionId, tabId)) {
+            forget(sessionId)
+            continue
+          }
           const floated = floatPaneOf(tabId)
           if (floated && !panel.isHidden(floated.element)) panel.hide(floated.element)
         }
@@ -370,18 +433,35 @@ window.__ModuleLoader__.load({
         const schedule = () => {
           if (frame !== undefined) return
           const raf = globalThis.requestAnimationFrame
-          if (typeof raf === 'function') { frame = raf(() => { frame = undefined; enforce() }) }
-          else { timerFrame = true; frame = setTimeout(() => { frame = undefined; enforce() }, 16) }
+          if (typeof raf === 'function') {
+            frame = raf(() => {
+              frame = undefined
+              enforce()
+            })
+          } else {
+            timerFrame = true
+            frame = setTimeout(() => {
+              frame = undefined
+              enforce()
+            }, 16)
+          }
         }
-        const offTabs = sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function'
-          ? sidebar.openTabs.subscribe(schedule) : undefined
-        const offMounted = sidebar.mounted && typeof sidebar.mounted.subscribe === 'function'
-          ? sidebar.mounted.subscribe(schedule) : undefined
+        const offTabs =
+          sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function'
+            ? sidebar.openTabs.subscribe(schedule)
+            : undefined
+        const offMounted =
+          sidebar.mounted && typeof sidebar.mounted.subscribe === 'function'
+            ? sidebar.mounted.subscribe(schedule)
+            : undefined
         const Observer = globalThis.MutationObserver
         let observer
         if (typeof Observer === 'function' && globalThis.document) {
           observer = new Observer(schedule)
-          observer.observe(globalThis.document.documentElement || globalThis.document, { childList: true, subtree: true })
+          observer.observe(globalThis.document.documentElement || globalThis.document, {
+            childList: true,
+            subtree: true,
+          })
         }
         schedule()
         return () => {
@@ -414,7 +494,9 @@ window.__ModuleLoader__.load({
           const terminals = ctx.webTerminals
           if (!terminals || typeof terminals.recover !== 'function') return undefined
           list = await terminals.recover(sessionId, true)
-        } catch (_inventoryUnavailable) { return undefined }
+        } catch (_inventoryUnavailable) {
+          return undefined
+        }
         if (!Array.isArray(list)) return undefined
         if (list.some(info => info.id === id)) return true
       }
@@ -425,7 +507,9 @@ window.__ModuleLoader__.load({
       try {
         const remote = ctx.remote && ctx.remote.terminal
         if (remote && typeof remote.close === 'function') await remote.close(sessionId, id)
-      } catch (_closeFailed) { /* the Host reclaims abandoned idle terminals */ }
+      } catch (_closeFailed) {
+        /* the Host reclaims abandoned idle terminals */
+      }
     }
 
     /**
@@ -441,14 +525,20 @@ window.__ModuleLoader__.load({
         const result = await remote.list(sessionId)
         if (!result || result.ok !== true || !Array.isArray(result.value)) return undefined
         return new Set(result.value.filter(info => info && info.state === 'running').map(info => info.id))
-      } catch (_listUnavailable) { return undefined }
+      } catch (_listUnavailable) {
+        return undefined
+      }
     }
 
     /** The terminal a tab is bound to in this window, when the binding is known. */
     function boundTerminalId(ctx, sessionId, tab) {
       const terminals = ctx.webTerminals
       if (!terminals || typeof terminals.boundTerminal !== 'function') return undefined
-      try { return terminals.boundTerminal(sessionId, tab.contentId) } catch (_bindingUnavailable) { return undefined }
+      try {
+        return terminals.boundTerminal(sessionId, tab.contentId)
+      } catch (_bindingUnavailable) {
+        return undefined
+      }
     }
 
     /**
@@ -479,11 +569,13 @@ window.__ModuleLoader__.load({
         const result = await remote.environment(sessionId, signal)
         if (!result || result.ok !== true) return undefined
         environment = result.value
-      } catch (_environmentFailed) { return undefined }
+      } catch (_environmentFailed) {
+        return undefined
+      }
       const fontSize = terminalFontSize(ctx)
       const size = gridFor(rect, fontSize, environment.maxCols, environment.maxRows)
       const id = randomId()
-      const attempt = async (shellPath) => {
+      const attempt = async shellPath => {
         const request = { id, cols: size.cols, rows: size.rows }
         if (shellPath !== undefined) request.shellPath = shellPath
         const result = await remote.create(sessionId, request, signal)
@@ -492,10 +584,18 @@ window.__ModuleLoader__.load({
       let created = false
       const shellPath = rememberedShell()
       if (shellPath !== undefined) {
-        try { created = await attempt(shellPath) } catch (_preferredShellFailed) { created = false }
+        try {
+          created = await attempt(shellPath)
+        } catch (_preferredShellFailed) {
+          created = false
+        }
       }
       if (!created) {
-        try { created = await attempt(undefined) } catch (_createFailed) { created = false }
+        try {
+          created = await attempt(undefined)
+        } catch (_createFailed) {
+          created = false
+        }
       }
       return created ? id : undefined
     }
@@ -527,7 +627,11 @@ window.__ModuleLoader__.load({
       const tab = newTerminalTab(sidebar, sessionId, before)
       const terminals = ctx.webTerminals
       if (tab !== undefined && terminals && typeof terminals.bind === 'function') {
-        try { terminals.bind(sessionId, tab.contentId, terminalId) } catch (_bindFailed) { /* the body binds on mount */ }
+        try {
+          terminals.bind(sessionId, tab.contentId, terminalId)
+        } catch (_bindFailed) {
+          /* the body binds on mount */
+        }
       }
       return tab
     }
@@ -537,12 +641,12 @@ window.__ModuleLoader__.load({
       const { ctx, sidebar, takePrewarmed, signal } = context
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
-        if (await terminalListed(ctx, sessionId, id) === false) id = undefined
+        if ((await terminalListed(ctx, sessionId, id)) === false) id = undefined
       }
       if (id === undefined) {
         id = await createTerminal(ctx, sessionId, rect, signal)
         if (id === undefined) return undefined
-        if (await terminalListed(ctx, sessionId, id) === false) {
+        if ((await terminalListed(ctx, sessionId, id)) === false) {
           void closeTerminal(ctx, sessionId, id)
           return undefined
         }
@@ -566,7 +670,7 @@ window.__ModuleLoader__.load({
       rememberPanel(context, sessionId, tabId, rect)
       concealState.forget(sessionId)
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
-      whenFloated(tabId, (element) => panel.removeChrome(element))
+      whenFloated(tabId, element => panel.removeChrome(element))
     }
 
     /**
@@ -576,10 +680,13 @@ window.__ModuleLoader__.load({
      */
     function whenFloated(tabId, apply, attempts = 3) {
       const raf = globalThis.requestAnimationFrame
-      const next = typeof raf === 'function' ? raf : (fn) => setTimeout(fn, 16)
+      const next = typeof raf === 'function' ? raf : fn => setTimeout(fn, 16)
       next(() => {
         const floated = floatPaneOf(tabId)
-        if (floated) { apply(floated.element); return }
+        if (floated) {
+          apply(floated.element)
+          return
+        }
         if (attempts > 1) whenFloated(tabId, apply, attempts - 1)
       })
     }
@@ -657,14 +764,14 @@ window.__ModuleLoader__.load({
         if (cancel) cancel()
         cancel = undefined
       }
-      const cancelEntry = (sessionId) => {
+      const cancelEntry = sessionId => {
         const entry = entries.get(sessionId)
         if (entry === undefined) return
         entries.delete(sessionId)
         if (entry.id !== undefined) void closeTerminal(ctx, sessionId, entry.id)
       }
       /** Take the session's prewarmed terminal, waiting for an in-flight create. */
-      const take = async (sessionId) => {
+      const take = async sessionId => {
         const entry = entries.get(sessionId)
         if (entry === undefined) return undefined
         const id = entry.id !== undefined ? entry.id : await entry.pending
@@ -675,9 +782,13 @@ window.__ModuleLoader__.load({
       function watch() {
         const mounted = sidebar.mounted
         if (!mounted || typeof mounted.subscribe !== 'function') return undefined
-        const schedule = timer && typeof timer.timeout === 'function'
-          ? fn => timer.timeout(fn, PREWARM_DELAY_MS)
-          : fn => { const handle = setTimeout(fn, PREWARM_DELAY_MS); return () => clearTimeout(handle) }
+        const schedule =
+          timer && typeof timer.timeout === 'function'
+            ? fn => timer.timeout(fn, PREWARM_DELAY_MS)
+            : fn => {
+                const handle = setTimeout(fn, PREWARM_DELAY_MS)
+                return () => clearTimeout(handle)
+              }
         const reconcile = () => {
           clearTimer()
           const onScreen = mounted.getSnapshot()
@@ -702,26 +813,29 @@ window.__ModuleLoader__.load({
             const view = globalThis.window || globalThis
             const width = view.innerWidth || DEFAULT_WIDTH
             const rect = bottomRect(conversationRect(width) || { x: 0, width }, view.innerHeight || DEFAULT_HEIGHT)
-            entry.pending = createTerminal(ctx, onScreen, rect, signal).then((id) => {
-              if (entries.get(onScreen) !== entry) {
-                if (id !== undefined) void closeTerminal(ctx, onScreen, id)
+            entry.pending = createTerminal(ctx, onScreen, rect, signal)
+              .then(id => {
+                if (entries.get(onScreen) !== entry) {
+                  if (id !== undefined) void closeTerminal(ctx, onScreen, id)
+                  return undefined
+                }
+                if (id === undefined) {
+                  entries.delete(onScreen)
+                  return undefined
+                }
+                entry.id = id
+                return id
+              })
+              .catch(() => {
+                if (entries.get(onScreen) === entry) entries.delete(onScreen)
                 return undefined
-              }
-              if (id === undefined) {
-                entries.delete(onScreen)
-                return undefined
-              }
-              entry.id = id
-              return id
-            }).catch(() => {
-              if (entries.get(onScreen) === entry) entries.delete(onScreen)
-              return undefined
-            })
+              })
           })
         }
         const offMounted = mounted.subscribe(reconcile)
         const prewarmRef = config && config.prewarm
-        const offPrewarm = prewarmRef && typeof prewarmRef.subscribe === 'function' ? prewarmRef.subscribe(reconcile) : undefined
+        const offPrewarm =
+          prewarmRef && typeof prewarmRef.subscribe === 'function' ? prewarmRef.subscribe(reconcile) : undefined
         const tabsRef = sidebar.openTabs
         const offTabs = tabsRef && typeof tabsRef.subscribe === 'function' ? tabsRef.subscribe(reconcile) : undefined
         reconcile()
@@ -743,24 +857,34 @@ window.__ModuleLoader__.load({
       if (busy.has(sessionId)) return undefined
       busy.add(sessionId)
       return Promise.resolve()
-        .then(() => sidebar.isTargetCurrent(target) ? toggleBottom(context, target) : undefined)
-        .catch((error) => { console.error('[terminal-toggle] toggle failed', error) })
-        .finally(() => { busy.delete(sessionId) })
+        .then(() => (sidebar.isTargetCurrent(target) ? toggleBottom(context, target) : undefined))
+        .catch(error => {
+          console.error('[terminal-toggle] toggle failed', error)
+        })
+        .finally(() => {
+          busy.delete(sessionId)
+        })
     }
 
     const formStyles = {
       wrap: { display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--dsw-alias-label-primary)' },
       label: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' },
       select: {
-        padding: '6px 8px', borderRadius: '8px', font: 'inherit',
+        padding: '6px 8px',
+        borderRadius: '8px',
+        font: 'inherit',
         border: '1px solid var(--dsw-alias-border-l2)',
-        background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
       },
       row: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
       button: {
-        padding: '6px 12px', borderRadius: '8px', font: 'inherit',
+        padding: '6px 12px',
+        borderRadius: '8px',
+        font: 'inherit',
         border: '1px solid var(--dsw-alias-border-l2)',
-        background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary)',
       },
       hint: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', margin: 0 },
       check: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' },
@@ -777,21 +901,39 @@ window.__ModuleLoader__.load({
 
     /** One labeled select row. */
     function SelectField(props) {
-      return React.createElement('label', { style: formStyles.label },
+      return React.createElement(
+        'label',
+        { style: formStyles.label },
         React.createElement('span', null, props.label),
-        React.createElement('select', {
-          style: formStyles.select, value: props.value, disabled: props.disabled, onChange: props.onChange,
-        }, ...props.options.map(option => React.createElement('option', { key: option.value, value: option.value }, option.label))),
+        React.createElement(
+          'select',
+          {
+            style: formStyles.select,
+            value: props.value,
+            disabled: props.disabled,
+            onChange: props.onChange,
+          },
+          ...props.options.map(option =>
+            React.createElement('option', { key: option.value, value: option.value }, option.label),
+          ),
+        ),
         React.createElement(Hint, { text: props.hint }),
       )
     }
 
     /** One checkbox row with its hint. */
     function CheckField(props) {
-      return React.createElement('div', { style: formStyles.stack },
-        React.createElement('label', { style: formStyles.check },
+      return React.createElement(
+        'div',
+        { style: formStyles.stack },
+        React.createElement(
+          'label',
+          { style: formStyles.check },
           React.createElement('input', {
-            type: 'checkbox', checked: props.checked, disabled: props.disabled, onChange: props.onChange,
+            type: 'checkbox',
+            checked: props.checked,
+            disabled: props.disabled,
+            onChange: props.onChange,
           }),
           React.createElement('span', null, props.label),
         ),
@@ -801,17 +943,39 @@ window.__ModuleLoader__.load({
 
     /** Save / restore buttons and the status line. */
     function ActionRow(props) {
-      return React.createElement('div', { style: formStyles.row },
-        React.createElement('button', {
-          type: 'button', style: formStyles.buttonFor(props.locked || !props.changed),
-          disabled: props.locked || !props.changed, onClick: props.onSave,
-        }, props.saveLabel),
-        React.createElement('button', {
-          type: 'button', style: formStyles.buttonFor(props.locked), disabled: props.locked, onClick: props.onReset,
-        }, props.resetLabel),
-        props.statusText ? React.createElement('span', {
-          style: { ...formStyles.hint, color: props.statusColor }, role: 'status',
-        }, props.statusText) : null,
+      return React.createElement(
+        'div',
+        { style: formStyles.row },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: formStyles.buttonFor(props.locked || !props.changed),
+            disabled: props.locked || !props.changed,
+            onClick: props.onSave,
+          },
+          props.saveLabel,
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: formStyles.buttonFor(props.locked),
+            disabled: props.locked,
+            onClick: props.onReset,
+          },
+          props.resetLabel,
+        ),
+        props.statusText
+          ? React.createElement(
+              'span',
+              {
+                style: { ...formStyles.hint, color: props.statusColor },
+                role: 'status',
+              },
+              props.statusText,
+            )
+          : null,
       )
     }
 
@@ -831,19 +995,36 @@ window.__ModuleLoader__.load({
       const [draftPrewarm, setDraftPrewarm] = React.useState(acceptedPrewarm)
       const [draftLanguage, setDraftLanguage] = React.useState(acceptedLanguage)
       const [status, setStatus] = React.useState('idle')
-      React.useEffect(function () { setDraftPrewarm(acceptedPrewarm) }, [acceptedPrewarm])
-      React.useEffect(function () { setDraftLanguage(acceptedLanguage) }, [acceptedLanguage])
+      React.useEffect(
+        function () {
+          setDraftPrewarm(acceptedPrewarm)
+        },
+        [acceptedPrewarm],
+      )
+      React.useEffect(
+        function () {
+          setDraftLanguage(acceptedLanguage)
+        },
+        [acceptedLanguage],
+      )
       if (view === 'summary') return React.createElement('span', null, t('summary'))
-      if (!state || state.status === 'loading') return React.createElement('p', { style: formStyles.wrap }, t('loading'))
+      if (!state || state.status === 'loading')
+        return React.createElement('p', { style: formStyles.wrap }, t('loading'))
       if (state.status === 'unavailable') return React.createElement('p', { style: formStyles.wrap }, t('unavailable'))
       const locked = !state.writable || status === 'saving'
       const changed = draftPrewarm !== acceptedPrewarm || draftLanguage !== acceptedLanguage
       function submit(ops) {
         setStatus('saving')
         Promise.resolve()
-          .then(function () { return form.mutate(ops, state.revision) })
-          .then(function (ok) { setStatus(ok ? 'saved' : 'failed') })
-          .catch(function () { setStatus('failed') })
+          .then(function () {
+            return form.mutate(ops, state.revision)
+          })
+          .then(function (ok) {
+            setStatus(ok ? 'saved' : 'failed')
+          })
+          .catch(function () {
+            setStatus('failed')
+          })
       }
       function save() {
         const ops = []
@@ -852,29 +1033,56 @@ window.__ModuleLoader__.load({
         if (ops.length > 0) submit(ops)
       }
       function reset() {
-        submit([{ op: 'unset', path: ['prewarm'] }, { op: 'unset', path: ['language'] }])
+        submit([
+          { op: 'unset', path: ['prewarm'] },
+          { op: 'unset', path: ['language'] },
+        ])
       }
-      const statusText = status === 'saved' ? t('saved')
-        : status === 'failed' ? t('saveFailed')
-        : state.writable ? '' : t('readonly')
-      const statusColor = status === 'failed' ? 'var(--dsw-alias-state-error-primary)'
-        : status === 'saved' ? 'var(--dsw-alias-state-success-primary)'
-        : 'var(--dsw-alias-label-secondary)'
-      return React.createElement('div', { style: formStyles.wrap },
+      const statusText =
+        status === 'saved' ? t('saved') : status === 'failed' ? t('saveFailed') : state.writable ? '' : t('readonly')
+      const statusColor =
+        status === 'failed'
+          ? 'var(--dsw-alias-state-error-primary)'
+          : status === 'saved'
+            ? 'var(--dsw-alias-state-success-primary)'
+            : 'var(--dsw-alias-label-secondary)'
+      return React.createElement(
+        'div',
+        { style: formStyles.wrap },
         React.createElement(SelectField, {
-          label: t('languageLabel'), value: draftLanguage, disabled: locked,
-          options: [{ value: 'auto', label: t('languageAuto') }, { value: 'zh', label: t('languageZh') }, { value: 'en', label: t('languageEn') }],
-          onChange: function (event) { setDraftLanguage(event.target.value); setStatus('idle') },
+          label: t('languageLabel'),
+          value: draftLanguage,
+          disabled: locked,
+          options: [
+            { value: 'auto', label: t('languageAuto') },
+            { value: 'zh', label: t('languageZh') },
+            { value: 'en', label: t('languageEn') },
+          ],
+          onChange(event) {
+            setDraftLanguage(event.target.value)
+            setStatus('idle')
+          },
           hint: t('languageHint'),
         }),
         React.createElement(CheckField, {
-          label: t('prewarm'), checked: draftPrewarm, disabled: locked,
-          onChange: function (event) { setDraftPrewarm(event.target.checked); setStatus('idle') },
+          label: t('prewarm'),
+          checked: draftPrewarm,
+          disabled: locked,
+          onChange(event) {
+            setDraftPrewarm(event.target.checked)
+            setStatus('idle')
+          },
           hint: t('prewarmHint'),
         }),
         React.createElement(ActionRow, {
-          locked, changed, saveLabel: t('save'), resetLabel: t('reset'),
-          onSave: save, onReset: reset, statusText, statusColor,
+          locked,
+          changed,
+          saveLabel: t('save'),
+          resetLabel: t('reset'),
+          onSave: save,
+          onReset: reset,
+          statusText,
+          statusColor,
         }),
         React.createElement(Hint, { text: t('panelHint') }),
       )
@@ -889,7 +1097,7 @@ window.__ModuleLoader__.load({
           const active = ctx.locale.getSnapshot().active
           return typeof active === 'string' ? active : 'en'
         }
-        const t = (key) => {
+        const t = key => {
           const locale = effectiveLocale()
           const primary = dictionaries[locale] || dictionaries[String(locale).split('-')[0]]
           if (primary && primary[key] !== undefined) return primary[key]
@@ -908,18 +1116,24 @@ window.__ModuleLoader__.load({
           bottomState,
           busy,
           concealState,
-          takePrewarmed: (sessionId) => prewarmer.take(sessionId),
+          takePrewarmed: sessionId => prewarmer.take(sessionId),
           signal: lifetime.signal,
         }
 
         ctx.effect(() => {
           let unregister = ctx.locale.register(namespace, dictionaries)
           const ref = config && config.language
-          const off = ref && typeof ref.subscribe === 'function' ? ref.subscribe(() => {
+          const off =
+            ref && typeof ref.subscribe === 'function'
+              ? ref.subscribe(() => {
+                  unregister()
+                  unregister = ctx.locale.register(namespace, dictionaries)
+                })
+              : undefined
+          return () => {
+            if (off) off()
             unregister()
-            unregister = ctx.locale.register(namespace, dictionaries)
-          }) : undefined
-          return () => { if (off) off(); unregister() }
+          }
         }, 'terminal-toggle: copy')
 
         ctx.effect(() => concealState.watch(), 'terminal-toggle: concealment')
@@ -951,18 +1165,32 @@ window.__ModuleLoader__.load({
           }
         }, 'terminal-toggle: shortcut')
 
-        ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
-          name: 'plugins.row.config', key: rowKey, locale: namespace,
-          inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
-        }, ConfigPage)), 'terminal-toggle: config page')
+        ctx.effect(
+          () =>
+            ctx.slots.inject('plugins.row.config', () =>
+              ctx.slots.register(
+                {
+                  name: 'plugins.row.config',
+                  key: rowKey,
+                  locale: namespace,
+                  inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
+                },
+                ConfigPage,
+              ),
+            ),
+          'terminal-toggle: config page',
+        )
 
         // Registered last, so cordis disposes it first. Only the toggle reads
         // bottomState; the concealment and prewarm effects keep their own state
         // and still run their disposers afterwards.
-        ctx.effect(() => () => {
-          bottomState.clear()
-          lifetime.abort()
-        }, 'terminal-toggle: lifetime')
+        ctx.effect(
+          () => () => {
+            bottomState.clear()
+            lifetime.abort()
+          },
+          'terminal-toggle: lifetime',
+        )
       },
     }
   },

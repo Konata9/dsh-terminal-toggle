@@ -19,17 +19,32 @@ let reduceMotion = false
 let conversationAnchor = undefined
 let captured = null
 
-globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length }
-globalThis.cancelAnimationFrame = (id) => { if (frames[id - 1]) frames[id - 1] = () => {} }
+globalThis.requestAnimationFrame = callback => {
+  frames.push(callback)
+  return frames.length
+}
+globalThis.cancelAnimationFrame = id => {
+  if (frames[id - 1]) frames[id - 1] = () => {}
+}
 globalThis.window = {
-  __ModuleLoader__: { load(reg) { captured = reg } },
+  __ModuleLoader__: {
+    load(reg) {
+      captured = reg
+    },
+  },
   innerWidth: 1200,
   innerHeight: 800,
-  matchMedia() { return { matches: reduceMotion } },
+  matchMedia() {
+    return { matches: reduceMotion }
+  },
 }
 globalThis.localStorage = {
-  getItem(key) { return storage.has(key) ? storage.get(key) : null },
-  setItem(key, value) { storage.set(key, String(value)) },
+  getItem(key) {
+    return storage.has(key) ? storage.get(key) : null
+  },
+  setItem(key, value) {
+    storage.set(key, String(value))
+  },
 }
 globalThis.document = {
   activeElement: null,
@@ -39,13 +54,17 @@ globalThis.document = {
       if (!conversationAnchor) return null
       return {
         getBoundingClientRect: () => ({ left: conversationAnchor.left, width: conversationAnchor.width }),
-        closest: (sel) => (sel === '[data-rightbar-col]' && conversationAnchor.inRightbar ? {} : null),
+        closest: sel => (sel === '[data-rightbar-col]' && conversationAnchor.inRightbar ? {} : null),
       }
     }
     const match = /\[data-sidebar-right-tab="([^"]*)"\]/.exec(selector)
     const entry = match && floatRegistry.get(match[1])
     if (!entry) return null
-    return { closest(sel) { return sel === '[data-dockkit-float]' ? entry.element : null } }
+    return {
+      closest(sel) {
+        return sel === '[data-dockkit-float]' ? entry.element : null
+      },
+    }
   },
 }
 
@@ -75,7 +94,7 @@ const fakeReact = {
   useState(initial) {
     const index = hookCursor++
     if (!Object.hasOwn(hookStates, index)) hookStates[index] = initial
-    const set = (next) => {
+    const set = next => {
       const value = typeof next === 'function' ? next(hookStates[index]) : next
       if (Object.is(hookStates[index], value)) return
       hookStates[index] = value
@@ -86,8 +105,11 @@ const fakeReact = {
   useEffect(setup, deps) {
     const index = hookCursor++
     const previous = hookStates[index]
-    const changed = previous === undefined || deps === undefined
-      || deps.length !== previous.length || deps.some((value, i) => !Object.is(value, previous[i]))
+    const changed =
+      previous === undefined ||
+      deps === undefined ||
+      deps.length !== previous.length ||
+      deps.some((value, i) => !Object.is(value, previous[i]))
     if (!changed) return
     hookStates[index] = deps
     pendingEffects.push(setup)
@@ -96,17 +118,36 @@ const fakeReact = {
 
 await import(pathToFileURL(path.resolve(import.meta.dirname, '../client.js')).href)
 assert.ok(captured, 'client.js registered a module factory')
-const plugin = captured.factory((name) => {
+const plugin = captured.factory(name => {
   assert.equal(name, 'react')
   return fakeReact
 })
-assert.deepEqual(plugin.inject, ['locale', 'shortcuts', 'sidebarRight', 'slots', 'remote', 'remote.terminal', 'webTerminals', 'timer'])
+assert.deepEqual(plugin.inject, [
+  'locale',
+  'shortcuts',
+  'sidebarRight',
+  'slots',
+  'remote',
+  'remote.terminal',
+  'webTerminals',
+  'timer',
+])
 
 function makeFloatElement(paneId, rect) {
   const attributes = new Map()
   const chrome = {
-    dock: { removed: false, remove() { this.removed = true } },
-    resize: { removed: false, remove() { this.removed = true } },
+    dock: {
+      removed: false,
+      remove() {
+        this.removed = true
+      },
+    },
+    resize: {
+      removed: false,
+      remove() {
+        this.removed = true
+      },
+    },
   }
   return {
     dataset: { dockkitFloat: paneId },
@@ -114,18 +155,40 @@ function makeFloatElement(paneId, rect) {
     inert: false,
     chrome,
     getBoundingClientRect: () => rect,
-    setAttribute(name, value) { attributes.set(name, value) },
-    removeAttribute(name) { attributes.delete(name) },
-    getAttribute(name) { return attributes.has(name) ? attributes.get(name) : null },
-    contains(node) { return !!node && node.paneId === paneId },
+    setAttribute(name, value) {
+      attributes.set(name, value)
+    },
+    removeAttribute(name) {
+      attributes.delete(name)
+    },
+    getAttribute(name) {
+      return attributes.has(name) ? attributes.get(name) : null
+    },
+    contains(node) {
+      return !!node && node.paneId === paneId
+    },
     querySelector(selector) {
-      if (selector === '.xterm textarea') return { focus() { focusCalls.push(paneId) } }
+      if (selector === '.xterm textarea')
+        return {
+          focus() {
+            focusCalls.push(paneId)
+          },
+        }
       if (selector === '[data-dockkit-float-dock]') return chrome.dock.removed ? null : chrome.dock
       if (selector === '[data-dockkit-float-resize]') return chrome.resize.removed ? null : chrome.resize
       return null
     },
     animate(keyframes, options) {
-      const animation = { paneId, keyframes, options, cancelled: false, finished: Promise.resolve(), cancel() { this.cancelled = true } }
+      const animation = {
+        paneId,
+        keyframes,
+        options,
+        cancelled: false,
+        finished: Promise.resolve(),
+        cancel() {
+          this.cancelled = true
+        },
+      }
       animations.push(animation)
       return animation
     },
@@ -133,7 +196,7 @@ function makeFloatElement(paneId, rect) {
 }
 
 function flush() {
-  return new Promise((resolve) => setImmediate(resolve))
+  return new Promise(resolve => setImmediate(resolve))
 }
 
 /** Give a floated tab a new on-screen box, as a drag or resize would. */
@@ -154,19 +217,27 @@ function buildEnv(opts = {}) {
   if (opts.concealed) storage.set('dsh.terminal-toggle.concealed.v1', JSON.stringify(opts.concealed))
   globalThis.document.activeElement = null
   reduceMotion = !!opts.reduceMotion
-  conversationAnchor = opts.column === undefined
-    ? undefined
-    : { left: opts.column.left, width: opts.column.width, inRightbar: !!opts.column.inRightbar }
-  const tabs = (opts.tabs || []).map(tab => ({ ...tab, contentId: tab.contentId ?? 'c-' + tab.id }))
+  conversationAnchor =
+    opts.column === undefined
+      ? undefined
+      : { left: opts.column.left, width: opts.column.width, inRightbar: !!opts.column.inRightbar }
+  const tabs = (opts.tabs || []).map(tab => ({ ...tab, contentId: tab.contentId ?? `c-${tab.id}` }))
   const hostTerminals = []
   const bindCalls = []
   const bindings = new Map()
   const exitedIds = new Set(opts.exited || [])
   for (const [tabId, terminalId] of Object.entries(opts.bindings || {})) {
-    bindings.set('c-' + tabId, terminalId)
+    bindings.set(`c-${tabId}`, terminalId)
     hostTerminals.push({
-      id: terminalId, title: 'zsh', cwd: '/w', cols: 80, rows: 24,
-      state: 'running', exitCode: null, origin: 'user', control: 'user',
+      id: terminalId,
+      title: 'zsh',
+      cwd: '/w',
+      cols: 80,
+      rows: 24,
+      state: 'running',
+      exitCode: null,
+      origin: 'user',
+      control: 'user',
       shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
     })
   }
@@ -190,39 +261,44 @@ function buildEnv(opts = {}) {
   const languageListeners = new Set()
   const mountedListeners = new Set()
   const openTabsListeners = new Set()
-  const notify = (set) => { for (const fn of set) fn() }
+  const notify = set => {
+    for (const fn of set) fn()
+  }
   const notifyOpenTabs = () => notify(openTabsListeners)
 
   const sidebar = {
     tabsIn: () => tabs,
     active: () => tabs.find(tab => tab.id === state.activeId),
     isExpanded: () => state.expanded,
-    toggleExpanded() { state.expanded = !state.expanded; state.calls.push('toggleExpanded') },
+    toggleExpanded() {
+      state.expanded = !state.expanded
+      state.calls.push('toggleExpanded')
+    },
     openTab(kind, options = {}) {
       state.counter += 1
-      const id = 'tab' + state.counter
-      const tab = { id, kind, contentId: 'c-' + id, params: options.params, options }
+      const id = `tab${state.counter}`
+      const tab = { id, kind, contentId: `c-${id}`, params: options.params, options }
       tabs.push(tab)
       state.activeId = tab.id
       state.expanded = true
-      state.calls.push('openTab:' + tab.id)
+      state.calls.push(`openTab:${tab.id}`)
       notifyOpenTabs()
       return tab
     },
     openTabFromTarget(kind) {
       state.counter += 1
-      const id = 'tab' + state.counter
-      const tab = { id, kind, contentId: 'c-' + id }
+      const id = `tab${state.counter}`
+      const tab = { id, kind, contentId: `c-${id}` }
       tabs.push(tab)
       state.activeId = tab.id
       state.expanded = true
-      state.calls.push('openTabFromTarget:' + tab.id)
+      state.calls.push(`openTabFromTarget:${tab.id}`)
       notifyOpenTabs()
       return tab
     },
     float(tabId, rect) {
-      floatRegistry.set(tabId, { paneId: 'float-' + tabId, rect, element: makeFloatElement('float-' + tabId, rect) })
-      state.calls.push('float:' + tabId)
+      floatRegistry.set(tabId, { paneId: `float-${tabId}`, rect, element: makeFloatElement(`float-${tabId}`, rect) })
+      state.calls.push(`float:${tabId}`)
     },
     commandTarget: () => {
       if (state.noSession) return undefined
@@ -232,31 +308,50 @@ function buildEnv(opts = {}) {
         sessionId: 's1',
         paneId: floated ? floated.paneId : 'dock1',
         host: floated ? 'float' : 'dock',
-        tabId, occurrence: {}, navigationRevision: 0,
+        tabId,
+        occurrence: {},
+        navigationRevision: 0,
       }
     },
     isTargetCurrent: () => true,
     mounted: {
       getSnapshot: () => state.mounted,
-      subscribe(fn) { mountedListeners.add(fn); return () => mountedListeners.delete(fn) },
+      subscribe(fn) {
+        mountedListeners.add(fn)
+        return () => mountedListeners.delete(fn)
+      },
     },
     openTabs: {
-      getSnapshot: () => tabs.map(tab => ({ sessionId: 's1', tabId: tab.id, kind: tab.kind, contentId: 'c-' + tab.id })),
-      subscribe(fn) { openTabsListeners.add(fn); return () => openTabsListeners.delete(fn) },
+      getSnapshot: () =>
+        tabs.map(tab => ({ sessionId: 's1', tabId: tab.id, kind: tab.kind, contentId: `c-${tab.id}` })),
+      subscribe(fn) {
+        openTabsListeners.add(fn)
+        return () => openTabsListeners.delete(fn)
+      },
     },
   }
   const remote = {
     terminal: {
       async environment() {
         remoteCalls.environment += 1
-        return { ok: true, value: { cwd: '/w', maxInputBytes: 1e6, maxBufferedBytes: 1e6, maxCols: 500, maxRows: 200, scrollback: 1000 } }
+        return {
+          ok: true,
+          value: { cwd: '/w', maxInputBytes: 1e6, maxBufferedBytes: 1e6, maxCols: 500, maxRows: 200, scrollback: 1000 },
+        }
       },
       async create(sessionId, request) {
         remoteCalls.create.push({ ...request })
         if (!state.createOk) return { ok: false, error: { message: 'create failed' } }
         const info = {
-          id: request.id, title: 'zsh', cwd: '/w', cols: request.cols, rows: request.rows,
-          state: 'running', exitCode: null, origin: 'user', control: 'user',
+          id: request.id,
+          title: 'zsh',
+          cwd: '/w',
+          cols: request.cols,
+          rows: request.rows,
+          state: 'running',
+          exitCode: null,
+          origin: 'user',
+          control: 'user',
           shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
         }
         hostTerminals.push(info)
@@ -272,7 +367,9 @@ function buildEnv(opts = {}) {
         if (opts.listFails) return { ok: false, error: { message: 'list failed' } }
         return {
           ok: true,
-          value: hostTerminals.map(info => (exitedIds.has(info.id) ? { ...info, state: 'exited', exitCode: 0 } : { ...info })),
+          value: hostTerminals.map(info =>
+            exitedIds.has(info.id) ? { ...info, state: 'exited', exitCode: 0 } : { ...info },
+          ),
         }
       },
     },
@@ -292,11 +389,17 @@ function buildEnv(opts = {}) {
   const config = {
     prewarm: {
       get: () => prewarmValue,
-      subscribe(fn) { prewarmListeners.add(fn); return () => prewarmListeners.delete(fn) },
+      subscribe(fn) {
+        prewarmListeners.add(fn)
+        return () => prewarmListeners.delete(fn)
+      },
     },
     language: {
       get: () => languageValue,
-      subscribe(fn) { languageListeners.add(fn); return () => languageListeners.delete(fn) },
+      subscribe(fn) {
+        languageListeners.add(fn)
+        return () => languageListeners.delete(fn)
+      },
     },
   }
   let command = null
@@ -307,12 +410,14 @@ function buildEnv(opts = {}) {
     sidebarRight: sidebar,
     remote,
     webTerminals,
-    get: (name) => name === 'theme' ? { getTheme: () => ({ fontSizes: { terminal: 13 } }) } : undefined,
+    get: name => (name === 'theme' ? { getTheme: () => ({ fontSizes: { terminal: 13 } }) } : undefined),
     timer: {
       timeout(fn, delay) {
         const entry = { fn, delay, cancelled: false }
         timers.push(entry)
-        return () => { entry.cancelled = true }
+        return () => {
+          entry.cancelled = true
+        }
       },
     },
     locale: {
@@ -324,23 +429,60 @@ function buildEnv(opts = {}) {
         return () => {}
       },
     },
-    shortcuts: { register(cmd) { command = cmd; return () => {} } },
-    slots: {
-      inject: (key, cb) => { cb(); return () => {} },
-      register(options, component) { configPage = { options, component }; return () => {} },
+    shortcuts: {
+      register(cmd) {
+        command = cmd
+        return () => {}
+      },
     },
-    effect(setup) { const cleanup = setup(); cleanups.push(cleanup); return cleanup },
+    slots: {
+      inject: (key, cb) => {
+        cb()
+        return () => {}
+      },
+      register(options, component) {
+        configPage = { options, component }
+        return () => {}
+      },
+    },
+    effect(setup) {
+      const cleanup = setup()
+      cleanups.push(cleanup)
+      return cleanup
+    },
   }
   plugin.apply(ctx, config)
   return {
-    command, state, tabs, cleanups, dictionaries, remoteCalls, hostTerminals, bindCalls, timers,
+    command,
+    state,
+    tabs,
+    cleanups,
+    dictionaries,
+    remoteCalls,
+    hostTerminals,
+    bindCalls,
+    timers,
     frames,
-    listeners: { prewarm: prewarmListeners, language: languageListeners, mounted: mountedListeners, openTabs: openTabsListeners },
+    listeners: {
+      prewarm: prewarmListeners,
+      language: languageListeners,
+      mounted: mountedListeners,
+      openTabs: openTabsListeners,
+    },
     configPage,
-    setPrewarm(next) { prewarmValue = next; notify(prewarmListeners) },
-    setLanguage(next) { languageValue = next; notify(languageListeners) },
+    setPrewarm(next) {
+      prewarmValue = next
+      notify(prewarmListeners)
+    },
+    setLanguage(next) {
+      languageValue = next
+      notify(languageListeners)
+    },
     localeRegisterCalls: () => localeRegisterCalls,
-    setMounted(next) { state.mounted = next; notify(mountedListeners) },
+    setMounted(next) {
+      state.mounted = next
+      notify(mountedListeners)
+    },
     notifyOpenTabs,
     async run() {
       const resolution = command.resolve()
@@ -348,7 +490,9 @@ function buildEnv(opts = {}) {
       await resolution.run()
       return resolution
     },
-    fireTimer(index = timers.length - 1) { timers[index].fn() },
+    fireTimer(index = timers.length - 1) {
+      timers[index].fn()
+    },
   }
 }
 
@@ -400,7 +544,12 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   assert.ok(floatRegistry.has('t1'))
   const entry = movePanel('t1', { x: 0, y: 520, width: 1200, height: 280 })
   animations.length = 0
-  globalThis.document.activeElement = { paneId: entry.paneId, blur() { blurCalls.push('blurred') } }
+  globalThis.document.activeElement = {
+    paneId: entry.paneId,
+    blur() {
+      blurCalls.push('blurred')
+    },
+  }
   await env.run() // hide
   assert.equal(animations.length, 1, 'one slide-out animation')
   assert.ok(animations[0].keyframes[1].transform.includes('100%'))
@@ -524,8 +673,10 @@ test('prewarm creates the terminal at the conversation column width', async () =
 
 test('bottom: an exited terminal is not reused; a new one is opened', async () => {
   const env = buildEnv({
-    tabs: [{ id: 't1', kind: 'terminal' }], expanded: false,
-    bindings: { t1: 'term-old' }, exited: ['term-old'],
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    expanded: false,
+    bindings: { t1: 'term-old' },
+    exited: ['term-old'],
   })
   await env.run()
   assert.equal(env.remoteCalls.create.length, 1, 'a new terminal was created')
@@ -545,9 +696,14 @@ test('bottom: a running terminal is still reused', async () => {
 
 test('bottom: a dead remembered terminal falls back to a live one', async () => {
   const env = buildEnv({
-    tabs: [{ id: 't1', kind: 'terminal' }, { id: 't2', kind: 'terminal' }],
-    expanded: true, activeId: 't1',
-    bindings: { t1: 'term-dead', t2: 'term-live' }, exited: ['term-dead'],
+    tabs: [
+      { id: 't1', kind: 'terminal' },
+      { id: 't2', kind: 'terminal' },
+    ],
+    expanded: true,
+    activeId: 't1',
+    bindings: { t1: 'term-dead', t2: 'term-live' },
+    exited: ['term-dead'],
   })
   await env.run() // t1 is dead, so t2 is floated instead of creating one
   assert.equal(env.remoteCalls.create.length, 0)
@@ -556,7 +712,12 @@ test('bottom: a dead remembered terminal falls back to a live one', async () => 
 })
 
 test('bottom: an unreadable terminal list keeps the existing tab', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, bindings: { t1: 'term-live' }, listFails: true })
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    expanded: false,
+    bindings: { t1: 'term-live' },
+    listFails: true,
+  })
   await env.run()
   assert.equal(env.remoteCalls.create.length, 0, 'an unknown state never strands a live terminal')
   assert.ok(floatRegistry.has('t1'))
@@ -564,7 +725,8 @@ test('bottom: an unreadable terminal list keeps the existing tab', async () => {
 
 test('a concealed panel is re-hidden after a reload', () => {
   const env = buildEnv({
-    tabs: [{ id: 't1', kind: 'terminal' }], expanded: false,
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    expanded: false,
     concealed: { s1: 't1' },
   })
   const rect = { x: 0, y: 520, width: 1200, height: 280 }
@@ -650,7 +812,9 @@ test('the opened terminal tab is bound to its terminal and floated at the bottom
   await env.run()
   assert.equal(env.bindCalls.length, 1)
   assert.deepEqual(env.bindCalls[0], {
-    sessionId: 's1', contentId: env.tabs[0].contentId, id: env.remoteCalls.create[0].id,
+    sessionId: 's1',
+    contentId: env.tabs[0].contentId,
+    id: env.remoteCalls.create[0].id,
   })
   assert.ok(floatRegistry.has(env.tabs[0].id), 'the created terminal is floated at the bottom')
 })
@@ -703,7 +867,7 @@ test('language: changing the preference re-registers dictionaries and updates th
 
 function findAll(node, type) {
   const found = []
-  const walk = (candidate) => {
+  const walk = candidate => {
     if (!candidate || typeof candidate !== 'object') return
     if (typeof candidate.type === 'function') {
       walk(candidate.type(candidate.props))
@@ -720,7 +884,7 @@ function pageProps(env, over = {}) {
   return {
     view: 'page',
     form: { state: { status: 'ready', writable: true, revision: 0, value: {} }, mutate: async () => true },
-    t: key => 'dsh:' + key,
+    t: key => `dsh:${key}`,
     translate: env.configPage.options.inject().translate,
     useLocale: () => 0,
     ...over,
@@ -757,12 +921,20 @@ test('config page: the language row offers follow-DSH, Chinese and English', () 
   const selects = findAll(pageTree, 'select')
   assert.equal(selects.length, 1, 'language is the only select')
   assert.equal(selects[0].props.value, 'auto')
-  assert.deepEqual(selects[0].children.map(option => option.props.value), ['auto', 'zh', 'en'])
+  assert.deepEqual(
+    selects[0].children.map(option => option.props.value),
+    ['auto', 'zh', 'en'],
+  )
 })
 
 test('config page: a saved English override renders English copy', () => {
   const env = buildEnv({ language: 'en', dshLocale: 'zh' })
-  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 0, value: { language: 'en' } }, mutate: async () => true } })
+  mountPage(env, {
+    form: {
+      state: { status: 'ready', writable: true, revision: 0, value: { language: 'en' } },
+      mutate: async () => true,
+    },
+  })
   const save = findAll(pageTree, 'button')[0]
   assert.equal(save.children[0], 'Save')
 })
@@ -777,7 +949,15 @@ test('config page: without an injected face it falls back to the namespace trans
 test('config page: save sends only the changed field with the revision it read', async () => {
   const env = buildEnv({ language: 'en' })
   const calls = []
-  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 3, value: {} }, mutate: async (ops, revision) => { calls.push({ ops, revision }); return true } } })
+  mountPage(env, {
+    form: {
+      state: { status: 'ready', writable: true, revision: 3, value: {} },
+      mutate: async (ops, revision) => {
+        calls.push({ ops, revision })
+        return true
+      },
+    },
+  })
   assert.equal(findAll(pageTree, 'button')[0].props.disabled, true, 'an unchanged form cannot save')
   findAll(pageTree, 'select')[0].props.onChange({ target: { value: 'zh' } })
   assert.equal(findAll(pageTree, 'button')[0].props.disabled, false)
@@ -790,20 +970,35 @@ test('config page: save sends only the changed field with the revision it read',
 test('config page: restore default clears every field through one mutate call', async () => {
   const env = buildEnv({ language: 'en' })
   const calls = []
-  mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 7, value: {} }, mutate: async (ops, revision) => { calls.push({ ops, revision }); return true } } })
+  mountPage(env, {
+    form: {
+      state: { status: 'ready', writable: true, revision: 7, value: {} },
+      mutate: async (ops, revision) => {
+        calls.push({ ops, revision })
+        return true
+      },
+    },
+  })
   findAll(pageTree, 'button')[1].props.onClick()
   await flush()
-  assert.deepEqual(calls, [{
-    revision: 7,
-    ops: [
-      { op: 'unset', path: ['prewarm'] },
-      { op: 'unset', path: ['language'] },
-    ],
-  }])
+  assert.deepEqual(calls, [
+    {
+      revision: 7,
+      ops: [
+        { op: 'unset', path: ['prewarm'] },
+        { op: 'unset', path: ['language'] },
+      ],
+    },
+  ])
 })
 
 test('config page: a refused or throwing mutate reports failure and unlocks the form', async () => {
-  for (const mutate of [async () => false, () => { throw new Error('boom') }]) {
+  for (const mutate of [
+    async () => false,
+    () => {
+      throw new Error('boom')
+    },
+  ]) {
     const env = buildEnv({ language: 'en' })
     mountPage(env, { form: { state: { status: 'ready', writable: true, revision: 1, value: {} }, mutate } })
     findAll(pageTree, 'button')[1].props.onClick()
@@ -823,8 +1018,12 @@ test('registers complete English and Chinese dictionaries', () => {
   const used = [...new Set([...source.matchAll(/\bt\(['"]([A-Za-z0-9_]+)['"]\)/g)].map(match => match[1]))]
   assert.ok(used.length > 0)
   for (const key of used) {
-    assert.equal(typeof dicts.en[key], 'string', 'en has ' + key)
-    assert.equal(typeof dicts.zh[key], 'string', 'zh has ' + key)
+    assert.equal(typeof dicts.en[key], 'string', `en has ${key}`)
+    assert.equal(typeof dicts.zh[key], 'string', `zh has ${key}`)
   }
-  assert.deepEqual([...used].sort(), Object.keys(dicts.en).sort(), 'every declared key is used and every used key is declared')
+  assert.deepEqual(
+    [...used].sort(),
+    Object.keys(dicts.en).sort(),
+    'every declared key is used and every used key is declared',
+  )
 })
