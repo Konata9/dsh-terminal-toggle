@@ -1,11 +1,12 @@
 /**
  * Client half of @konata9/dsh-terminal-toggle.
  * Registers one keyboard command (Cmd/Ctrl+J) that toggles the built-in
- * terminal as a full-width panel floated to the bottom of the window, plus a
- * Configure page for the prewarm and language preferences. DSH's built-in
- * right-sidebar terminal keeps its own shortcuts. No Harness Client package is
- * imported as a module; React comes from the browser module table and all
- * collaboration goes through cordis services.
+ * terminal as a floating panel at the bottom of the window, spanning the
+ * conversation column, plus a Configure page for the prewarm and language
+ * preferences. This plugin adds no right-sidebar UI; the right sidebar and its
+ * terminal are DSH's native UI. No Harness Client package is imported as a
+ * module; React comes from the browser module table and all collaboration goes
+ * through cordis services.
  */
 window.__ModuleLoader__.load({
   id: '@konata9/dsh-terminal-toggle',
@@ -37,7 +38,7 @@ window.__ModuleLoader__.load({
         noSession: 'Select a session first',
         summary: 'Cmd/Ctrl+J toggles the terminal.',
         panelHint:
-          "The terminal opens as a full-width panel floated to the bottom of the window. Closing it slides it out of sight while the shell keeps running; the right sidebar's open state and its other tabs are not changed.",
+          "The terminal opens as a floating panel at the bottom of the window, spanning the conversation column. Closing it slides it out of sight while the shell keeps running. This plugin adds only the bottom panel; DSH's native right sidebar is left unchanged.",
         prewarm: 'Prewarm terminal',
         prewarmHint:
           'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
@@ -60,7 +61,7 @@ window.__ModuleLoader__.load({
         noSession: '请先选择会话',
         summary: '⌘/Ctrl+J 切换终端。',
         panelHint:
-          '终端作为贴住窗口底部、铺满宽度的面板浮出；关闭时向下滑出并原地隐藏，shell 继续运行，不改变右侧栏的展开状态及其他标签。',
+          '终端作为贴住窗口底部、与对话栏同宽的悬浮面板浮出；关闭时向下滑出并原地隐藏，shell 继续运行。本插件只新增底部面板；DSH 原生右侧栏保持不变。',
         prewarm: '预热终端',
         prewarmHint: '为当前屏幕上的会话预先启动一个隐藏终端，首次打开更快。会话打开期间会占用一个 shell。',
         save: '保存',
@@ -78,6 +79,13 @@ window.__ModuleLoader__.load({
       },
     }
 
+    const LANGUAGE_OPTIONS = [
+      { value: 'auto', labelKey: 'languageAuto' },
+      { value: 'zh', labelKey: 'languageZh' },
+      { value: 'en', labelKey: 'languageEn' },
+    ]
+    const LANGUAGE_VALUES = new Set(LANGUAGE_OPTIONS.map(option => option.value))
+
     /** Read one volatile config field; absent before the Host hands a schema. */
     function configValue(config, key) {
       const ref = config && config[key]
@@ -89,10 +97,14 @@ window.__ModuleLoader__.load({
       return !!configValue(config, 'prewarm')
     }
 
+    /** Normalize a configured language override to one of the offered values. */
+    function normalizeLanguage(value) {
+      return typeof value === 'string' && LANGUAGE_VALUES.has(value) ? value : 'auto'
+    }
+
     /** Read the live language override; defaults to following DSH. */
     function languageOf(config) {
-      const value = configValue(config, 'language')
-      return value === 'zh' || value === 'en' ? value : 'auto'
+      return normalizeLanguage(configValue(config, 'language'))
     }
 
     /** A terminal identity the Host accepts ([\w-]{1,128}). */
@@ -195,21 +207,25 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function escapeAttribute(value) {
+      return typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(value)
+        : String(value).replace(/["\\]/g, '\\$&')
+    }
+
     /**
      * Locate the floating pane hosting a tab through dockkit's and sidebar-right's
-     * DOM markers (the same contract sidebar-right's focus.ts uses). A floating
-     * pane's header renders the tab title as `[data-sidebar-right-tab]` inside
-     * `[data-dockkit-float]`; ctx.sidebarRight exposes no tab-to-pane lookup, so
-     * this is the deterministic source for the pane id.
+     * DOM markers (the same contract sidebar-right's focus.ts uses). Tab ids are
+     * minted per Session, so the lookup must stay inside the owning Session's
+     * mounted Sidebar view; background Sessions remain in the document hidden.
      */
-    function floatPaneOf(tabId) {
+    function floatPaneOf(sessionId, tabId) {
       const doc = globalThis.document
       if (!doc || typeof doc.querySelector !== 'function') return undefined
-      const escaped =
-        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(tabId)
-          : String(tabId).replace(/["\\]/g, '\\$&')
-      const marker = doc.querySelector(`[data-dockkit-float] [data-sidebar-right-tab="${escaped}"]`)
+      const selector =
+        `[data-sidebar-right-session="${escapeAttribute(sessionId)}"] ` +
+        `[data-dockkit-float] [data-sidebar-right-tab="${escapeAttribute(tabId)}"]`
+      const marker = doc.querySelector(selector)
       const pane = marker && typeof marker.closest === 'function' ? marker.closest('[data-dockkit-float]') : undefined
       const paneId = pane && pane.dataset ? pane.dataset.dockkitFloat : undefined
       if (!pane || !paneId) return undefined
@@ -218,7 +234,6 @@ window.__ModuleLoader__.load({
           ? pane.getBoundingClientRect()
           : { x: 0, y: 0, width: 0, height: 0 }
       return {
-        paneId,
         element: pane,
         rect: { x: box.x, y: box.y, width: box.width, height: box.height },
       }
@@ -238,8 +253,9 @@ window.__ModuleLoader__.load({
     }
 
     /** Slide a floating panel out through the bottom or back up; resolves when done or timed out. */
-    async function animatePanel(element, away) {
+    async function animatePanel(element, away, signal) {
       if (!element || typeof element.animate !== 'function' || prefersReducedMotion()) return undefined
+      if (signal && signal.aborted) return undefined
       const keyframes = away
         ? [
             { transform: 'translateY(0)', opacity: 1 },
@@ -260,6 +276,21 @@ window.__ModuleLoader__.load({
       } catch (_animationUnavailable) {
         return undefined
       }
+      let offAbort
+      if (signal) {
+        const cancelOnAbort = () => {
+          try {
+            animation.cancel()
+          } catch (_cancelFailed) {
+            /* the animation is already gone */
+          }
+        }
+        if (signal.aborted) cancelOnAbort()
+        else {
+          signal.addEventListener('abort', cancelOnAbort, { once: true })
+          offAbort = () => signal.removeEventListener('abort', cancelOnAbort)
+        }
+      }
       let timer
       try {
         const done =
@@ -271,6 +302,7 @@ window.__ModuleLoader__.load({
         await Promise.race([done, timeout])
       } finally {
         if (timer !== undefined) clearTimeout(timer)
+        if (offAbort) offAbort()
       }
       return animation
     }
@@ -373,21 +405,53 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The current viewport, conversation column, and bottom-panel rectangle.
+     * Toggle and prewarm share this derivation so their terminal grids cannot
+     * drift apart when the placement rules change.
+     */
+    function panelGeometry(remembered) {
+      const view = globalThis.window || globalThis
+      const width = view.innerWidth || DEFAULT_WIDTH
+      const height = view.innerHeight || DEFAULT_HEIGHT
+      const column = conversationRect(width) || { x: 0, width }
+      const cached = remembered === undefined ? undefined : saneRect(remembered, width, height)
+      return { width, height, column, cached, rect: bottomRect(column, height, cached) }
+    }
+
+    /**
      * Per-session record of panels hidden in place, kept in localStorage so a
      * page reload restores the hidden state of a persisted floating panel.
      */
     function createConcealState(sidebar) {
-      let stored = {}
+      const stored = new Map()
       try {
         const raw = globalThis.localStorage ? globalThis.localStorage.getItem(CONCEALED_KEY) : null
         const parsed = raw === null ? undefined : JSON.parse(raw)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [sessionId, value] of Object.entries(parsed)) {
+            const ids =
+              typeof value === 'string'
+                ? [value]
+                : Array.isArray(value)
+                  ? value.filter(tabId => typeof tabId === 'string' && tabId !== '')
+                  : []
+            if (ids.length > 0) stored.set(sessionId, new Set(ids))
+          }
+        }
       } catch (_storageUnavailable) {
-        stored = {}
+        stored.clear()
       }
       const persist = () => {
         try {
-          if (globalThis.localStorage) globalThis.localStorage.setItem(CONCEALED_KEY, JSON.stringify(stored))
+          if (!globalThis.localStorage) return
+          const raw = {}
+          for (const [sessionId, tabs] of stored) {
+            if (tabs.size === 0) continue
+            const ids = [...tabs]
+            // Keep the single-panel shape readable by an older copy of the plugin.
+            raw[sessionId] = ids.length === 1 ? ids[0] : ids
+          }
+          globalThis.localStorage.setItem(CONCEALED_KEY, JSON.stringify(raw))
         } catch (_storageUnavailable) {
           /* the state stays in memory for this page */
         }
@@ -400,31 +464,52 @@ window.__ModuleLoader__.load({
           .some(entry => entry.sessionId === sessionId && entry.tabId === tabId && entry.kind === TERMINAL)
       }
       const remember = (sessionId, tabId) => {
-        stored[sessionId] = tabId
+        let tabs = stored.get(sessionId)
+        if (tabs === undefined) {
+          tabs = new Set()
+          stored.set(sessionId, tabs)
+        }
+        if (tabs.has(tabId)) return
+        tabs.add(tabId)
         persist()
       }
-      const forget = sessionId => {
-        if (!Object.hasOwn(stored, sessionId)) return
-        delete stored[sessionId]
+      const removeRecord = (sessionId, tabId) => {
+        const tabs = stored.get(sessionId)
+        if (tabs === undefined || !tabs.delete(tabId)) return
+        if (tabs.size === 0) stored.delete(sessionId)
         persist()
+      }
+      const reveal = (sessionId, tabId) => {
+        const floated = floatPaneOf(sessionId, tabId)
+        if (floated && panel.isHidden(floated.element)) panel.show(floated.element)
+      }
+      const forget = (sessionId, tabId) => {
+        removeRecord(sessionId, tabId)
+        reveal(sessionId, tabId)
+      }
+      const hiddenTab = sessionId => {
+        const tabs = stored.get(sessionId)
+        if (tabs === undefined) return undefined
+        let latest
+        for (const tabId of tabs) latest = tabId
+        return latest
       }
       /** Re-hide panels that are still in the layout but lost their concealment. */
       const enforce = () => {
-        if (Object.keys(stored).length === 0) return
-        for (const [sessionId, tabId] of Object.entries(stored)) {
-          if (!listed(sessionId, tabId)) {
-            forget(sessionId)
-            continue
+        if (stored.size === 0) return
+        for (const [sessionId, tabs] of [...stored]) {
+          for (const tabId of [...tabs]) {
+            if (!listed(sessionId, tabId)) {
+              forget(sessionId, tabId)
+              continue
+            }
+            const floated = floatPaneOf(sessionId, tabId)
+            if (floated && !panel.isHidden(floated.element)) panel.hide(floated.element)
           }
-          const floated = floatPaneOf(tabId)
-          if (floated && !panel.isHidden(floated.element)) panel.hide(floated.element)
         }
       }
       const revealAll = () => {
-        for (const [, tabId] of Object.entries(stored)) {
-          const floated = floatPaneOf(tabId)
-          if (floated) panel.show(floated.element)
-        }
+        for (const [sessionId, tabs] of stored) for (const tabId of tabs) reveal(sessionId, tabId)
       }
       /** Follow layout and DOM changes; returns a disposer that reveals every panel. */
       function watch() {
@@ -473,11 +558,11 @@ window.__ModuleLoader__.load({
           if (offMounted) offMounted()
           if (observer) observer.disconnect()
           revealAll()
-          stored = {}
+          stored.clear()
           persist()
         }
       }
-      return { remember, forget, watch }
+      return { remember, forget, hiddenTab, watch }
     }
 
     /**
@@ -564,6 +649,7 @@ window.__ModuleLoader__.load({
     async function createTerminal(ctx, sessionId, rect, signal) {
       const remote = ctx.remote && ctx.remote.terminal
       if (!remote || typeof remote.environment !== 'function' || typeof remote.create !== 'function') return undefined
+      if (signal && signal.aborted) return undefined
       let environment
       try {
         const result = await remote.environment(sessionId, signal)
@@ -572,6 +658,7 @@ window.__ModuleLoader__.load({
       } catch (_environmentFailed) {
         return undefined
       }
+      if (signal && signal.aborted) return undefined
       const fontSize = terminalFontSize(ctx)
       const size = gridFor(rect, fontSize, environment.maxCols, environment.maxRows)
       const id = randomId()
@@ -591,6 +678,7 @@ window.__ModuleLoader__.load({
         }
       }
       if (!created) {
+        if (signal && signal.aborted) return undefined
         try {
           created = await attempt(undefined)
         } catch (_createFailed) {
@@ -639,32 +727,71 @@ window.__ModuleLoader__.load({
     /**
      * Open a terminal tab and float it at the given rectangle. Everything after
      * the last async step runs synchronously, so the panel is already floating
-     * before React commits the tab's temporary docked placement.
+     * before React commits the tab's temporary docked placement. Every await
+     * revalidates the captured target, and a terminal this call acquired is
+     * closed when the target or the plugin has gone away.
      */
-    async function openFloatedTerminal(context, sessionId, rect) {
+    async function openFloatedTerminal(context, target, rect) {
       const { ctx, sidebar, takePrewarmed, signal } = context
+      const sessionId = target.sessionId
+      const current = () => !signal.aborted && sidebar.isTargetCurrent(target)
+      const discard = id => {
+        if (id !== undefined) void closeTerminal(ctx, sessionId, id)
+      }
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
-        if ((await terminalListed(ctx, sessionId, id)) === false) id = undefined
+        if (!current()) {
+          discard(id)
+          return 'cancelled'
+        }
+        const listed = await terminalListed(ctx, sessionId, id)
+        if (!current()) {
+          discard(id)
+          return 'cancelled'
+        }
+        if (listed === false) {
+          discard(id)
+          id = undefined
+        }
       }
       if (id === undefined) {
+        if (signal.aborted) return 'cancelled'
         id = await createTerminal(ctx, sessionId, rect, signal)
-        if (id === undefined) return undefined
-        if ((await terminalListed(ctx, sessionId, id)) === false) {
-          void closeTerminal(ctx, sessionId, id)
-          return undefined
+        if (id === undefined) return current() ? 'failed' : 'cancelled'
+        if (!current()) {
+          discard(id)
+          return 'cancelled'
         }
+        if ((await terminalListed(ctx, sessionId, id)) === false) {
+          discard(id)
+          return current() ? 'failed' : 'cancelled'
+        }
+        if (!current()) {
+          discard(id)
+          return 'cancelled'
+        }
+      }
+      if (!current()) {
+        discard(id)
+        return 'cancelled'
       }
       // The sidebar may have been opened while the terminal was being created;
       // snapshot its state as late as possible before touching the layout.
       const wasExpanded = sidebar.isExpanded()
-      const tab = openTerminalTab(ctx, sidebar, sessionId, id)
+      let tab
+      try {
+        tab = openTerminalTab(ctx, sidebar, sessionId, id)
+      } catch (error) {
+        console.error('[terminal-toggle] terminal tab open failed', error)
+        discard(id)
+        return current() ? 'failed' : 'cancelled'
+      }
       if (tab === undefined) {
-        void closeTerminal(ctx, sessionId, id)
-        return undefined
+        discard(id)
+        return current() ? 'failed' : 'cancelled'
       }
       floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
-      return tab
+      return 'opened'
     }
 
     /**
@@ -675,12 +802,12 @@ window.__ModuleLoader__.load({
      * open state.
      */
     function floatAndRemember(context, sessionId, tabId, rect, wasExpanded) {
-      const { sidebar, concealState } = context
+      const { sidebar, concealState, signal } = context
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
       sidebar.float(tabId, rect)
       rememberPanel(context, sessionId, tabId, rect)
-      concealState.forget(sessionId)
-      whenFloated(tabId, element => panel.removeChrome(element))
+      concealState.forget(sessionId, tabId)
+      whenFloated(sessionId, tabId, element => panel.removeChrome(element), signal)
     }
 
     /**
@@ -688,16 +815,17 @@ window.__ModuleLoader__.load({
      * layout and React renders the pane afterwards, so the first frames may not
      * find it yet.
      */
-    function whenFloated(tabId, apply, attempts = 3) {
+    function whenFloated(sessionId, tabId, apply, signal, attempts = 3) {
       const raf = globalThis.requestAnimationFrame
       const next = typeof raf === 'function' ? raf : fn => setTimeout(fn, 16)
       next(() => {
-        const floated = floatPaneOf(tabId)
+        if (signal && signal.aborted) return
+        const floated = floatPaneOf(sessionId, tabId)
         if (floated) {
           apply(floated.element)
           return
         }
-        if (attempts > 1) whenFloated(tabId, apply, attempts - 1)
+        if (attempts > 1) whenFloated(sessionId, tabId, apply, signal, attempts - 1)
       })
     }
 
@@ -708,37 +836,47 @@ window.__ModuleLoader__.load({
      * no terminal means creating one and floating it.
      */
     async function toggleBottom(context, target) {
-      const { ctx, sidebar, bottomState, concealState } = context
+      const { ctx, sidebar, bottomState, concealState, signal } = context
       const sessionId = target.sessionId
+      const current = () => !signal.aborted && sidebar.isTargetCurrent(target)
       const recorded = bottomState.get(sessionId)
       const terminals = await liveTerminalTabs(ctx, sessionId, terminalTabsOf(sidebar, sessionId))
+      if (!current()) return
       let tab = recorded ? terminals.find(candidate => candidate.id === recorded.tabId) : undefined
       if (!tab) {
         const active = sidebar.active()
-        tab = terminals.find(candidate => candidate.id === (active && active.id)) || terminals[0]
+        const hidden = concealState.hiddenTab(sessionId)
+        tab =
+          (hidden === undefined ? undefined : terminals.find(candidate => candidate.id === hidden)) ||
+          terminals.find(candidate => candidate.id === (active && active.id)) ||
+          terminals[0]
       }
-      const view = globalThis.window || globalThis
-      const width = view.innerWidth || DEFAULT_WIDTH
-      const height = view.innerHeight || DEFAULT_HEIGHT
-      const column = conversationRect(width) || { x: 0, width }
-      const cached = tab && recorded && recorded.tabId === tab.id ? saneRect(recorded.rect, width, height) : undefined
-      const rect = bottomRect(column, height, cached)
+      const geometry = panelGeometry(tab && recorded && recorded.tabId === tab.id ? recorded.rect : undefined)
+      const { width, height, column, cached, rect } = geometry
       if (tab) {
-        const floated = floatPaneOf(tab.id)
+        const floated = floatPaneOf(sessionId, tab.id)
         if (floated) {
           if (panel.isHidden(floated.element)) {
             panel.show(floated.element)
             panel.resize(floated.element, column)
             panel.removeChrome(floated.element)
-            concealState.forget(sessionId)
+            concealState.forget(sessionId, tab.id)
             rememberPanel(context, sessionId, tab.id, cached || saneRect(floated.rect, width, height) || rect, column)
-            await animatePanel(floated.element, false)
+            const animation = await animatePanel(floated.element, false, signal)
+            if (signal.aborted) {
+              if (animation && typeof animation.cancel === 'function') animation.cancel()
+              return
+            }
             panel.focus(floated.element)
             return
           }
           const live = saneRect(floated.rect, width, height) || cached || rect
           rememberPanel(context, sessionId, tab.id, live, column)
-          const animation = await animatePanel(floated.element, true)
+          const animation = await animatePanel(floated.element, true, signal)
+          if (signal.aborted) {
+            if (animation && typeof animation.cancel === 'function') animation.cancel()
+            return
+          }
           panel.hide(floated.element)
           if (animation && typeof animation.cancel === 'function') animation.cancel()
           panel.blur(floated.element)
@@ -749,16 +887,14 @@ window.__ModuleLoader__.load({
         floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
         return
       }
-      const created = await openFloatedTerminal(context, sessionId, rect)
-      if (created === undefined) {
-        const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
-        const wasExpanded = sidebar.isExpanded()
-        sidebar.openTabFromTarget(TERMINAL, target)
-        const fallback = newTerminalTab(sidebar, sessionId, before)
-        if (fallback === undefined) return
-        floatAndRemember(context, sessionId, fallback.id, rect, wasExpanded)
-        return
-      }
+      const opened = await openFloatedTerminal(context, target, rect)
+      if (opened !== 'failed' || !current()) return
+      const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
+      const wasExpanded = sidebar.isExpanded()
+      sidebar.openTabFromTarget(TERMINAL, target)
+      const fallback = newTerminalTab(sidebar, sessionId, before)
+      if (fallback === undefined) return
+      floatAndRemember(context, sessionId, fallback.id, rect, wasExpanded)
     }
 
     /**
@@ -820,9 +956,7 @@ window.__ModuleLoader__.load({
             if (entries.has(onScreen)) return
             const entry = { id: undefined, pending: undefined }
             entries.set(onScreen, entry)
-            const view = globalThis.window || globalThis
-            const width = view.innerWidth || DEFAULT_WIDTH
-            const rect = bottomRect(conversationRect(width) || { x: 0, width }, view.innerHeight || DEFAULT_HEIGHT)
+            const rect = panelGeometry().rect
             entry.pending = createTerminal(ctx, onScreen, rect, signal)
               .then(id => {
                 if (entries.get(onScreen) !== entry) {
@@ -993,15 +1127,14 @@ window.__ModuleLoader__.load({
     function ConfigPage(props) {
       const view = props.view
       const form = props.form
-      // The injected face carries this plugin's own translator, which honors the
-      // Language override; the namespace-bound `t` is the fallback when a
-      // composition injects no face.
-      const t = props.translate || props.t
+      // The injected face carries this plugin's own translator, which honors
+      // the Language override instead of only DSH's active locale.
+      const t = props.translate
       props.useLocale(snapshot => snapshot.revision)
       const state = form && form.state
       const value = state && state.value ? state.value : {}
       const acceptedPrewarm = !!value.prewarm
-      const acceptedLanguage = value.language === 'zh' || value.language === 'en' ? value.language : 'auto'
+      const acceptedLanguage = normalizeLanguage(value.language)
       const [draftPrewarm, setDraftPrewarm] = React.useState(acceptedPrewarm)
       const [draftLanguage, setDraftLanguage] = React.useState(acceptedLanguage)
       const [status, setStatus] = React.useState('idle')
@@ -1018,8 +1151,8 @@ window.__ModuleLoader__.load({
         [acceptedLanguage],
       )
       if (view === 'summary') return React.createElement('span', null, t('summary'))
-      if (!state || state.status === 'loading')
-        return React.createElement('p', { style: formStyles.wrap }, t('loading'))
+      if (!form || !state) return React.createElement('p', { style: formStyles.wrap }, t('unavailable'))
+      if (state.status === 'loading') return React.createElement('p', { style: formStyles.wrap }, t('loading'))
       if (state.status === 'unavailable') return React.createElement('p', { style: formStyles.wrap }, t('unavailable'))
       const locked = !state.writable || status === 'saving'
       const changed = draftPrewarm !== acceptedPrewarm || draftLanguage !== acceptedLanguage
@@ -1063,11 +1196,7 @@ window.__ModuleLoader__.load({
           label: t('languageLabel'),
           value: draftLanguage,
           disabled: locked,
-          options: [
-            { value: 'auto', label: t('languageAuto') },
-            { value: 'zh', label: t('languageZh') },
-            { value: 'en', label: t('languageEn') },
-          ],
+          options: LANGUAGE_OPTIONS.map(option => ({ value: option.value, label: t(option.labelKey) })),
           onChange(event) {
             setDraftLanguage(event.target.value)
             setStatus('idle')
