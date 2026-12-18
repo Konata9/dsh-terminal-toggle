@@ -12,5 +12,5 @@ export const Config = z.object({
   language: z.union(['auto', 'zh', 'en']).default('auto').volatile(),
 })
 
-/** The Client module registers the shortcut, the toggle behavior, and the configuration page. */
+/** The Client module registers the panel shortcuts, toggle behavior, and configuration page. */
 export function apply() {}

@@ -441,6 +441,7 @@ function buildEnv(opts = {}) {
     },
   }
   let command = null
+  const commands = new Map()
   let configPage = null
   let panelBar = null
   let dictionaries = undefined
@@ -476,8 +477,11 @@ function buildEnv(opts = {}) {
     },
     shortcuts: {
       register(cmd) {
-        command = cmd
-        return () => {}
+        commands.set(cmd.id, cmd)
+        if (cmd.id === 'konata9.terminal.toggle') command = cmd
+        return () => {
+          if (commands.get(cmd.id) === cmd) commands.delete(cmd.id)
+        }
       },
     },
     slots: {
@@ -500,6 +504,7 @@ function buildEnv(opts = {}) {
   plugin.apply(ctx, config)
   return {
     command,
+    commands,
     sidebar,
     state,
     tabs,
@@ -536,8 +541,8 @@ function buildEnv(opts = {}) {
       sidebarMarkerPresent = next
     },
     notifyOpenTabs,
-    async run() {
-      const resolution = command.resolve()
+    async run(id = 'konata9.terminal.toggle') {
+      const resolution = commands.get(id).resolve()
       if (resolution.status !== 'handled') return resolution
       await resolution.run()
       return resolution
@@ -564,8 +569,31 @@ test('command identity and desktop-only defaults', () => {
 
 test('no session blocks the command', () => {
   const env = buildEnv({ noSession: true })
-  const resolution = env.command.resolve()
-  assert.equal(resolution.status, 'blocked')
+  for (const id of ['konata9.terminal.toggle', 'konata9.terminal.new', 'konata9.terminal.split']) {
+    const resolution = env.commands.get(id).resolve()
+    assert.equal(resolution.status, 'blocked', `${id} is blocked without a session`)
+  }
+})
+
+test('new-terminal and split shortcuts use distinct desktop defaults', () => {
+  const env = buildEnv({ language: 'en' })
+  const newTerminal = env.commands.get('konata9.terminal.new')
+  const splitTerminal = env.commands.get('konata9.terminal.split')
+  assert.ok(newTerminal && splitTerminal)
+  for (const profile of ['desktop:macos', 'desktop:windows', 'desktop:linux']) {
+    assert.deepEqual(newTerminal.defaults[profile], { code: 'Backquote', modifiers: ['control', 'shift'] })
+    assert.deepEqual(splitTerminal.defaults[profile], { code: 'Digit5', modifiers: ['control', 'shift'] })
+  }
+  for (const command of env.commands.values()) {
+    assert.equal(command.defaults['web:macos'], undefined)
+    assert.equal(command.defaults['web:windows'], undefined)
+    assert.deepEqual(command.regions, ['page', 'editable', 'terminal'])
+    assert.deepEqual(command.modals, [])
+  }
+  assert.equal(newTerminal.label(), 'New terminal tab')
+  assert.equal(splitTerminal.label(), 'Toggle terminal split')
+  assert.ok(newTerminal.aliases.includes('new terminal'))
+  assert.ok(splitTerminal.aliases.includes('split terminal'))
 })
 
 test('bottom: no terminal creates at the panel grid, floats it, and restores the collapsed sidebar', async () => {
@@ -921,11 +949,17 @@ test('language: changing the preference re-registers dictionaries and updates th
   const env = buildEnv({ dshLocale: 'zh' })
   assert.equal(env.localeRegisterCalls(), 1)
   assert.equal(env.command.label(), '切换终端')
+  assert.equal(env.commands.get('konata9.terminal.new').label(), '新建终端标签')
+  assert.equal(env.commands.get('konata9.terminal.split').label(), '切换终端分屏')
   env.setLanguage('en')
   assert.equal(env.localeRegisterCalls(), 2, 're-registered to refresh locale-bound outlets')
   assert.equal(env.command.label(), 'Toggle terminal')
+  assert.equal(env.commands.get('konata9.terminal.new').label(), 'New terminal tab')
+  assert.equal(env.commands.get('konata9.terminal.split').label(), 'Toggle terminal split')
   env.setLanguage('auto')
   assert.equal(env.command.label(), '切换终端')
+  assert.equal(env.commands.get('konata9.terminal.new').label(), '新建终端标签')
+  assert.equal(env.commands.get('konata9.terminal.split').label(), '切换终端分屏')
 })
 
 function findAll(node, type) {
@@ -1247,6 +1281,154 @@ test('split: splitting a single terminal creates the second terminal', async () 
   assert.equal(floatRegistry.get(env.tabs[1].id).element.style.visibility, '')
 })
 
+test('shortcuts: new terminal opens a closed panel with one fresh terminal', async () => {
+  const env = buildEnv({ tabs: [] })
+  await env.run('konata9.terminal.new')
+  await flush()
+  assert.equal(env.tabs.length, 1)
+  const tabId = env.tabs[0].id
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.deepEqual(saved.tabs, [tabId])
+  assert.equal(saved.activeId, tabId)
+  assert.equal(saved.open, true)
+  assert.ok(floatRegistry.has(tabId))
+  assert.equal(floatRegistry.get(tabId).element.style.visibility, '')
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs.length, 1)
+  assert.equal(snapshot.tabs[0].active, true)
+})
+
+test('shortcuts: new terminal does not adopt an existing native terminal', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }] })
+  await env.run('konata9.terminal.new')
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  const created = env.tabs.find(tab => tab.id !== 't1')
+  assert.ok(created)
+  assert.equal(floatRegistry.has('t1'), false)
+  assert.ok(floatRegistry.has(created.id))
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.deepEqual(saved.tabs, [created.id])
+  assert.equal(saved.open, true)
+})
+
+test('shortcuts: new terminal appends to a saved panel after it was closed', async () => {
+  const env = buildEnv({ tabs: [] })
+  await env.run()
+  const firstId = env.tabs[0].id
+  await env.run()
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  await env.run('konata9.terminal.new')
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  const secondId = env.tabs[1].id
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(saved.open, true)
+  assert.deepEqual(saved.tabs, [firstId, secondId])
+  assert.equal(saved.activeId, secondId)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, 'hidden')
+  assert.equal(floatRegistry.get(secondId).element.style.visibility, '')
+})
+
+test('shortcuts: new terminal keeps a split partner and becomes the active left pane', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run('konata9.terminal.split')
+  await flush()
+  const before = barController(env).snapshot()
+  const partner = before.tabs.find(tab => tab.split)
+  assert.ok(partner)
+  await env.run('konata9.terminal.new')
+  await flush()
+  const after = barController(env).snapshot()
+  assert.equal(after.tabs.length, 3)
+  assert.equal(after.tabs.find(tab => tab.active).id, env.tabs[2].id)
+  assert.equal(after.tabs.find(tab => tab.split).id, partner.id)
+  assert.equal(floatRegistry.get(partner.id).element.style.visibility, '')
+  assert.equal(floatRegistry.get(env.tabs[2].id).element.style.visibility, '')
+})
+
+test('shortcuts: split opens a closed panel with two side-by-side terminals', async () => {
+  const env = buildEnv({ tabs: [] })
+  await env.run('konata9.terminal.split')
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  assert.equal(env.remoteCalls.create.length, 2)
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(saved.open, true)
+  assert.equal(saved.tabs.length, 2)
+  assert.ok(saved.splitId)
+  assert.notEqual(saved.splitId, saved.activeId)
+  for (const tabId of saved.tabs) {
+    assert.equal(floatRegistry.get(tabId).element.style.visibility, '')
+  }
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs.filter(tab => tab.active).length, 1)
+  assert.equal(snapshot.tabs.filter(tab => tab.split).length, 1)
+})
+
+test('shortcuts: split adds a partner to a saved single-terminal panel', async () => {
+  const env = buildEnv({ tabs: [] })
+  await env.run()
+  const firstId = env.tabs[0].id
+  await env.run()
+  const beforeCreates = env.remoteCalls.create.length
+  await env.run('konata9.terminal.split')
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  assert.equal(env.remoteCalls.create.length, beforeCreates + 1)
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(saved.open, true)
+  assert.equal(saved.activeId, firstId)
+  assert.equal(saved.tabs.length, 2)
+  assert.ok(saved.splitId)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, '')
+  assert.equal(floatRegistry.get(saved.splitId).element.style.visibility, '')
+})
+
+test('shortcuts: split takes over an already floating terminal and adds a partner', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    bindings: { t1: 'term-old' },
+    exited: ['term-old'],
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  await env.run('konata9.terminal.split')
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  assert.equal(env.remoteCalls.create.length, 1, 'only the split partner is created')
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(saved.open, true)
+  assert.ok(saved.tabs.includes('t1'))
+  assert.ok(saved.splitId)
+  assert.equal(floatRegistry.get('t1').element.style.visibility, '')
+})
+
+test('shortcuts: split reopens a saved split without flipping it off, then toggles it', async () => {
+  const env = buildEnv({ tabs: [] })
+  await env.run('konata9.terminal.split')
+  await flush()
+  const opened = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const beforeCreates = env.remoteCalls.create.length
+  await env.run()
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  await env.run('konata9.terminal.split')
+  await flush()
+  const reopened = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(env.remoteCalls.create.length, beforeCreates, 'the remembered split is not recreated')
+  assert.equal(reopened.open, true)
+  assert.equal(reopened.splitId, opened.splitId)
+  assert.deepEqual(reopened.tabs, opened.tabs)
+  const reopenedSnapshot = barController(env).snapshot()
+  assert.equal(reopenedSnapshot.tabs.filter(tab => tab.split).length, 1)
+  await env.run('konata9.terminal.split')
+  await flush()
+  const toggled = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.equal(toggled.open, true)
+  assert.equal(toggled.splitId, undefined)
+  assert.deepEqual(toggled.tabs, opened.tabs)
+})
+
 test('split: clicking the partner tab swaps which pane is active', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
   await env.run()
@@ -1460,6 +1642,23 @@ test('toggle: a terminal created for a stale target is closed without opening a 
   assert.equal(env.remoteCalls.create.length, 1)
   assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id], 'the unused terminal is closed')
   assert.equal(env.hostTerminals.length, 0)
+})
+
+test('shortcut: a new terminal created for a stale target is closed without opening the panel', async () => {
+  const env = buildEnv({ tabs: [] })
+  const create = env.remote.terminal.create
+  env.remote.terminal.create = async (...args) => {
+    const result = await create(...args)
+    env.sidebar.isTargetCurrent = () => false
+    return result
+  }
+  await env.run('konata9.terminal.new')
+  await flush()
+  assert.equal(env.tabs.length, 0, 'no tab is opened in the replacement session')
+  assert.equal(env.remoteCalls.create.length, 1)
+  assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id])
+  assert.equal(env.hostTerminals.length, 0)
+  assert.equal(storage.get('dsh.terminal-toggle.panels.v1'), undefined, 'no empty panel record is saved')
 })
 
 test('dispose aborts an in-flight toggle before layout mutation', async () => {

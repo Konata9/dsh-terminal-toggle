@@ -11,11 +11,14 @@ and makes no changes to it.
 
 ## What it does
 
-This plugin adds one separate **Toggle terminal** command on `Cmd/Ctrl+J` that
+This plugin adds three separate commands: **Toggle terminal** on `Cmd/Ctrl+J`
 shows or hides a floating terminal panel at the bottom, instead of spawning a
-new terminal every press. The shell keeps running while the panel is hidden.
-DSH's right sidebar and its terminal, tabs, buttons, and shortcuts are native
-DSH features, are not part of this plugin, and are left unchanged.
+new terminal every press; **New terminal tab** on `` Ctrl+Shift+` `` opens the panel
+and adds a terminal; and **Toggle terminal split** on `Ctrl+Shift+5`
+opens the panel in split view or toggles it. The shell keeps running while the
+panel is hidden. DSH's right sidebar and its terminal, tabs, buttons, and
+shortcuts are native DSH features, are not part of this plugin, and are left
+unchanged.
 
 | Terminal state                   | Press `Cmd/Ctrl+J`                                                                           |
 | -------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -24,27 +27,48 @@ DSH features, are not part of this plugin, and are left unchanged.
 | First open, live terminal exists | Float that terminal as the first panel tab.                                                  |
 | No usable terminal               | Create one sized for the panel and float it.                                                 |
 
-DSH's built-in **New terminal** shortcut (`Ctrl+\``) and every native
+DSH's built-in **New terminal** shortcut (`` Ctrl+` ``) and every native
 right-sidebar shortcut are DSH functionality and are left untouched.
+
+## Keyboard shortcuts
+
+| Action                | macOS     | Windows / Linux    |
+| --------------------- | --------- | ------------------ |
+| Toggle terminal       | `⌘J`      | `Ctrl+J`           |
+| New terminal tab      | `` ⌃⇧` `` | `` Ctrl+Shift+` `` |
+| Toggle terminal split | `⌃⇧5`     | `Ctrl+Shift+5`     |
+
+The two new shortcuts use **Control** on macOS; `⌘⇧5` is the system screenshot
+shortcut. They also avoid DSH's own `` Ctrl+` `` (New terminal) and
+`Cmd/Ctrl+\` (split pane). These defaults are for the Desktop app only. On
+Web all three commands ship unbound, so bind combinations DSH allows in Settings.
 
 ## Tabs and split view
 
 The panel's tab bar lists its own terminals. Each terminal has one tab; click
-the label to switch to it. The **+** button creates another terminal and makes
-it active, and the × on a tab closes that terminal (which ends its shell,
-unlike hiding the panel with `Cmd/Ctrl+J`). The split button shows the active
-tab and the next terminal tab side by side; with only one terminal, it creates
-the second one first. While split, clicking a tab makes it the active left
-pane, clicking the split partner swaps the two panes, and clicking the split
-button again returns to one pane. The partner stays open as a tab.
+the label to switch to it. The **+** button (or **New terminal tab**) creates
+another terminal and makes it active, and the × on a tab closes that terminal
+(which ends its shell, unlike hiding the panel with `Cmd/Ctrl+J`). The split
+button (or **Toggle terminal split**) shows the active tab and the next terminal
+tab side by side; with only one terminal, it creates the second one first.
+While split, clicking a tab makes it the active left pane, clicking the split
+partner swaps the two panes, and clicking the split button again returns to one
+pane. The partner stays open as a tab.
 
-The panel manages the terminals it opens: the first open adopts an existing
-floating terminal or a live right-sidebar terminal when the panel has no
-record yet, and later terminals are created with **+**. Managed tabs are
-floated; DSH's other right-sidebar terminal tabs keep their own shortcuts and
-layout. Tab ids, the active tab, the split partner, and whether the panel was
-open are stored per session, so DSH's restored floating layout reconnects after
-a page reload.
+The new-terminal shortcut opens a closed panel too, appends to its saved record
+if one exists, and otherwise starts a fresh panel without adopting an existing
+terminal. The split shortcut opens a closed panel and leaves split view on
+(even if a split was remembered), then toggles it off and on while the panel
+stays open.
+
+The panel manages the terminals it opens: when the panel has no record yet,
+opening it with `Cmd/Ctrl+J` or **Toggle terminal split** adopts existing
+floating terminal tabs, or one live right-sidebar terminal. Later terminals are
+created with **+**, **New terminal tab**, or **Toggle terminal split** when only
+one exists. Managed tabs are floated; DSH's other right-sidebar terminal tabs
+keep their own shortcuts and layout. Tab ids, the active tab, the split partner,
+and whether the panel was open are stored per session, so DSH's restored
+floating layout reconnects after a page reload.
 
 ## Install
 
@@ -119,11 +143,12 @@ The name this plugin shows in the Plugins list is `dsh-terminal-toggle`. The
 package ships display metadata in English (`locale/en.json`) and Chinese
 (`locale/zh.json`); other DSH UI languages fall back to English.
 
-## Rebind the key
+## Rebind the shortcuts
 
-**Settings → General → Edit shortcuts** (or `Cmd/Ctrl+/`), find **Toggle terminal**,
-and record a new combination. On Web the command ships unbound (browsers do not
-allow `Mod+J`); bind an allowed combination there manually.
+**Settings → General → Edit shortcuts** (or `Cmd/Ctrl+/`), find **Toggle
+terminal**, **New terminal tab**, or **Toggle terminal split**, and record a new
+combination. On Web all three commands ship unbound (browsers reject or
+intercept these desktop defaults); bind allowed combinations there manually.
 
 ## Limitations
 
@@ -139,9 +164,11 @@ allow `Mod+J`); bind an allowed combination there manually.
   so opening or closing a menu while it is hidden is picked up. While the panel
   stays open, a window resize is followed; other layout changes may not be
   reflected until the next toggle.
-- When the panel has no record yet, a terminal whose shell has exited is not
-  adopted: the shortcut uses a live terminal or creates one, and leaves the
-  exited tab open so its output is kept.
+- When the panel has no record yet, an exited right-sidebar terminal is not
+  adopted by **Toggle terminal** or **Toggle terminal split**: those actions use
+  a live terminal or create one, and leave the exited tab open so its output is
+  kept. Those actions take over terminal tabs that are already floating as they
+  are.
 - Closing the bottom panel slides it down through the bottom edge and leaves it
   floated but out of sight (hidden, not focusable). This plugin does not add to
   or modify DSH's native right sidebar, and the shell process is never
@@ -151,7 +178,7 @@ allow `Mod+J`); bind an allowed combination there manually.
   stays hidden and an open panel with its split view reconnects after a page
   reload. Records from the previous single- and multi-hidden-tab releases are
   migrated on first load.
-- An existing terminal created in the right sidebar (or by **New terminal**) has
+- An existing terminal created in the right sidebar (or by DSH's **New terminal**) has
   the sidebar's grid size; when it is shown at the bottom it is fitted again and
   a program that does not repaint on resize may still need a scroll until the
   shell redraws. New terminals created for the panel are sized for it.

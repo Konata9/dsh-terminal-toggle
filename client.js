@@ -1,12 +1,12 @@
 /**
  * Client half of @konata9/dsh-terminal-toggle.
- * Registers one keyboard command (Cmd/Ctrl+J) that toggles a floating terminal
- * panel at the bottom of the window. The panel keeps several terminal tabs and
- * can show two of them side by side; this plugin adds no right-sidebar UI. The
- * right sidebar and its terminal are DSH's native UI. A Configure page holds
- * the prewarm and language preferences. No Harness Client package is imported
- * as a module; React comes from the browser module table and all collaboration
- * goes through cordis services.
+ * Registers keyboard commands that toggle a floating terminal panel at the
+ * bottom of the window, add a terminal tab, and toggle split view. The panel
+ * keeps several terminal tabs and can show two of them side by side; this
+ * plugin adds no right-sidebar UI. The right sidebar and its terminal are
+ * DSH's native UI. A Configure page holds the prewarm and language preferences.
+ * No Harness Client package is imported as a module; React comes from the
+ * browser module table and all collaboration goes through cordis services.
  */
 window.__ModuleLoader__.load({
   id: '@konata9/dsh-terminal-toggle',
@@ -14,6 +14,8 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const namespace = 'konata9TerminalToggle'
     const commandId = 'konata9.terminal.toggle'
+    const newTerminalCommandId = 'konata9.terminal.new'
+    const splitTerminalCommandId = 'konata9.terminal.split'
     const rowKey = '@konata9/dsh-terminal-toggle#terminal-toggle'
     const TERMINAL = 'terminal'
     const SHELL_KEY = 'dsh.terminal.shell'
@@ -63,6 +65,8 @@ window.__ModuleLoader__.load({
         splitTerminal: 'Split terminal',
         unsplitTerminal: 'Close split view',
         closeTerminalTab: 'Close terminal',
+        newTerminalTab: 'New terminal tab',
+        toggleTerminalSplit: 'Toggle terminal split',
       },
       zh: {
         command: '切换终端',
@@ -89,6 +93,8 @@ window.__ModuleLoader__.load({
         splitTerminal: '分屏终端',
         unsplitTerminal: '取消分屏',
         closeTerminalTab: '关闭终端',
+        newTerminalTab: '新建终端标签',
+        toggleTerminalSplit: '切换终端分屏',
       },
     }
 
@@ -118,6 +124,19 @@ window.__ModuleLoader__.load({
     /** Read the live language override; defaults to following DSH. */
     function languageOf(config) {
       return normalizeLanguage(configValue(config, 'language'))
+    }
+
+    /**
+     * Desktop defaults for one physical binding. Web is deliberately left
+     * unbound: DSH's web rules accept only a subset of combinations per
+     * platform, and the browser would intercept several of these choices.
+     */
+    function desktopShortcutDefaults(binding) {
+      return {
+        'desktop:macos': binding,
+        'desktop:windows': binding,
+        'desktop:linux': binding,
+      }
     }
 
     /** A terminal identity the Host accepts ([\w-]{1,128}). */
@@ -810,10 +829,16 @@ window.__ModuleLoader__.load({
         return mounted.getSnapshot()
       }
 
+      /** The Session is still on screen and the plugin is still live. */
+      function stillSession(sessionId) {
+        if (disposed || (signal && signal.aborted)) return false
+        return currentSession() === sessionId
+      }
+
       /** A captured command target or the on-screen Session is still the one this action owns. */
       function stillCurrent(sessionId, target) {
-        if (disposed || (signal && signal.aborted)) return false
-        if (target === undefined) return currentSession() === sessionId
+        if (!stillSession(sessionId)) return false
+        if (target === undefined) return true
         return typeof sidebar.isTargetCurrent === 'function' ? sidebar.isTargetCurrent(target) : true
       }
 
@@ -896,6 +921,11 @@ window.__ModuleLoader__.load({
           changed = true
         }
         return changed
+      }
+
+      function reconcilePanel(sessionId, state) {
+        const { all, terminals } = recordsOf(sessionId)
+        return reconcile(state, terminals, layoutReady(sessionId, all))
       }
 
       function save() {
@@ -1070,7 +1100,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function openPanel(sessionId, target, existing) {
+      /**
+       * Resolve the panel state for an open: restore the saved record, adopt
+       * floating or live terminal tabs when there is none, and make sure a
+       * first terminal exists. Does not show the panel or change `open`.
+       */
+      async function preparePanelOpen(sessionId, target, existing) {
         let state = existing
         if (state === undefined) {
           state = adoptFloatingTabs(sessionId)
@@ -1085,10 +1120,7 @@ window.__ModuleLoader__.load({
           }
           if (state !== undefined) states.set(sessionId, state)
         }
-        if (state !== undefined) {
-          const { all, terminals } = recordsOf(sessionId)
-          reconcile(state, terminals, layoutReady(sessionId, all))
-        }
+        if (state !== undefined) reconcilePanel(sessionId, state)
         if (state === undefined || state.tabs.length === 0) {
           const tab = await createFloatedTerminal(context, {
             sessionId,
@@ -1097,7 +1129,7 @@ window.__ModuleLoader__.load({
             current: () => stillCurrent(sessionId, target),
           })
           if (tab === undefined) {
-            return
+            return undefined
           }
           if (state === undefined) {
             state = { tabs: [], activeId: undefined, splitId: undefined, open: false }
@@ -1109,20 +1141,28 @@ window.__ModuleLoader__.load({
         } else if (state.activeId === undefined) {
           state.activeId = state.tabs[0]
         }
+        return state
+      }
+
+      /** Persist, reveal and focus a prepared state; animations run only on first open. */
+      async function presentPanel(sessionId, state, animate) {
+        const reveal = animate && !state.open
         state.open = true
         save()
         notify()
         sync()
-        const layout = panelGeometry()
-        const visible = paneLayouts(layout.content, [state.activeId, state.splitId])
-        const elements = []
-        for (const entry of visible) {
-          const floated = floatPaneOf(sessionId, entry.tabId)
-          if (floated && !panel.isHidden(floated.element)) elements.push(floated.element)
+        if (reveal) {
+          const elements = visiblePanels(sessionId, state)
+          await Promise.all(elements.map(element => animatePanel(element, false, signal)))
         }
-        await Promise.all(elements.map(element => animatePanel(element, false, signal)))
-        if (disposed || (signal && signal.aborted) || !stillCurrent(sessionId, target)) return
+        if (!stillSession(sessionId)) return
         focusActive(sessionId, state)
+      }
+
+      async function openPanel(sessionId, target, existing) {
+        const state = await preparePanelOpen(sessionId, target, existing)
+        if (state === undefined) return
+        await presentPanel(sessionId, state, true)
       }
 
       /**
@@ -1141,27 +1181,39 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /**
+       * Create a terminal in the active (left) pane and make it current. A
+       * fresh state is created only after the terminal exists, so a cancelled
+       * creation leaves no empty panel record.
+       */
+      async function addPanelTab(sessionId, target, state) {
+        const layout = panelGeometry()
+        const left = paneLayouts(layout.content, ['new', state && state.splitId])[0]
+        const tab = await createFloatedTerminal(context, {
+          sessionId,
+          target,
+          rect: left.rect,
+          current: () => stillCurrent(sessionId, target),
+        })
+        if (tab === undefined || !stillSession(sessionId)) return undefined
+        if (state === undefined) {
+          state = { tabs: [], activeId: undefined, splitId: undefined, open: false }
+          states.set(sessionId, state)
+        }
+        state.tabs.push(tab.id)
+        state.activeId = tab.id
+        return state
+      }
+
       /** Add a terminal tab and make it the active (left) pane. */
-      function newTerminal(sessionId) {
-        if (!stillCurrent(sessionId)) return Promise.resolve()
-        const state = states.get(sessionId)
-        if (state === undefined || !state.open) return Promise.resolve()
+      function newTerminal(sessionId, target) {
+        if (!stillCurrent(sessionId, target)) return Promise.resolve()
         return runExclusive(sessionId, 'new terminal', async () => {
-          const layout = panelGeometry()
-          const left = paneLayouts(layout.content, ['new', state.splitId])[0]
-          const tab = await createFloatedTerminal(context, {
-            sessionId,
-            rect: left.rect,
-            current: () => stillCurrent(sessionId),
-          })
-          if (tab === undefined || !stillCurrent(sessionId)) return
-          state.tabs.push(tab.id)
-          state.activeId = tab.id
-          state.open = true
-          save()
-          notify()
-          sync()
-          focusActive(sessionId, state)
+          let state = states.get(sessionId)
+          if (state !== undefined && !state.open) reconcilePanel(sessionId, state)
+          state = await addPanelTab(sessionId, target, state)
+          if (state === undefined) return
+          await presentPanel(sessionId, state, true)
         })
       }
 
@@ -1176,43 +1228,53 @@ window.__ModuleLoader__.load({
         return undefined
       }
 
-      /** Toggle side-by-side view, creating a second terminal when there is none. */
-      function toggleSplit(sessionId) {
-        if (disposed || busy.has(sessionId) || !stillCurrent(sessionId)) return Promise.resolve()
-        const state = states.get(sessionId)
-        if (state === undefined || !state.open || state.activeId === undefined) return Promise.resolve()
-        if (state.splitId !== undefined) {
-          state.splitId = undefined
-          save()
-          notify()
-          sync()
-          focusActive(sessionId, state)
-          return Promise.resolve()
-        }
+      /** Ensure a split partner exists, choosing the next tab or creating one. */
+      async function ensureSplit(sessionId, target, state, current) {
+        if (state.splitId !== undefined) return true
         const partner = nextTab(state)
         if (partner !== undefined) {
           state.splitId = partner
-          save()
-          notify()
-          sync()
-          focusActive(sessionId, state)
-          return Promise.resolve()
+          return true
         }
+        const layout = panelGeometry()
+        const right = paneLayouts(layout.content, [state.activeId, 'new'])[1]
+        const tab = await createFloatedTerminal(context, {
+          sessionId,
+          target,
+          rect: right.rect,
+          current,
+        })
+        if (tab === undefined || !stillSession(sessionId)) return false
+        state.tabs.push(tab.id)
+        state.splitId = tab.id
+        return true
+      }
+
+      /**
+       * Toggle side-by-side view, creating a second terminal when there is
+       * none. Opening the panel this way always leaves split view on, even if
+       * a saved split was already remembered.
+       */
+      function toggleSplit(sessionId, target) {
+        if (!stillCurrent(sessionId, target)) return Promise.resolve()
         return runExclusive(sessionId, 'split', async () => {
-          const layout = panelGeometry()
-          const right = paneLayouts(layout.content, [state.activeId, 'new'])[1]
-          const tab = await createFloatedTerminal(context, {
-            sessionId,
-            rect: right.rect,
-            current: () => stillCurrent(sessionId),
-          })
-          if (tab === undefined || !stillCurrent(sessionId)) return
-          state.tabs.push(tab.id)
-          state.splitId = tab.id
-          save()
-          notify()
-          sync()
-          focusActive(sessionId, state)
+          let state = states.get(sessionId)
+          if (state === undefined || !state.open) {
+            state = await preparePanelOpen(sessionId, target, state)
+            if (state === undefined) return
+            await ensureSplit(sessionId, target, state, () => stillSession(sessionId))
+            if (!stillSession(sessionId)) return
+            await presentPanel(sessionId, state, true)
+            return
+          }
+          if (state.activeId === undefined) return
+          if (state.splitId !== undefined) {
+            state.splitId = undefined
+          } else {
+            const split = await ensureSplit(sessionId, target, state, () => stillCurrent(sessionId, target))
+            if (!split) return
+          }
+          await presentPanel(sessionId, state, false)
         })
       }
 
@@ -1945,29 +2007,61 @@ window.__ModuleLoader__.load({
         ctx.effect(() => prewarmer.watch(), 'terminal-toggle: prewarm')
 
         ctx.effect(() => {
-          try {
-            return ctx.shortcuts.register({
-              id: commandId,
-              label: () => t('command'),
-              aliases: ['toggle terminal', 'terminal', 'shell'],
-              defaults: {
-                'desktop:macos': { code: 'KeyJ', modifiers: ['primary'] },
-                'desktop:windows': { code: 'KeyJ', modifiers: ['primary'] },
-                'desktop:linux': { code: 'KeyJ', modifiers: ['primary'] },
-              },
-              regions: ['page', 'editable', 'terminal'],
-              modals: [],
-              resolve: () => {
-                const target = sidebar.commandTarget(null)
-                if (target === undefined) return { status: 'blocked', reason: t('noSession') }
-                return { status: 'handled', run: () => controller.toggle(target.sessionId, target) }
-              },
-            })
-          } catch (error) {
-            console.error('[terminal-toggle] shortcut registration failed', error)
-            return undefined
+          const panelCommand = (id, label, aliases, binding, run) => ({
+            id,
+            label,
+            aliases,
+            defaults: desktopShortcutDefaults(binding),
+            regions: ['page', 'editable', 'terminal'],
+            modals: [],
+            resolve: () => {
+              const target = sidebar.commandTarget(null)
+              if (target === undefined) return { status: 'blocked', reason: t('noSession') }
+              return { status: 'handled', run: () => run(target) }
+            },
+          })
+          const disposers = []
+          const register = definition => {
+            try {
+              disposers.push(ctx.shortcuts.register(definition))
+            } catch (error) {
+              console.error('[terminal-toggle] shortcut registration failed', definition.id, error)
+            }
           }
-        }, 'terminal-toggle: shortcut')
+          // DSH owns Control+Backquote for its terminal and Primary+Backslash for
+          // pane splitting. These Ctrl+Shift combinations avoid both, and
+          // macOS Control+Shift+5 avoids the Command+Shift+5 screenshot key.
+          register(
+            panelCommand(
+              commandId,
+              () => t('command'),
+              ['toggle terminal', 'terminal', 'shell'],
+              { code: 'KeyJ', modifiers: ['primary'] },
+              target => controller.toggle(target.sessionId, target),
+            ),
+          )
+          register(
+            panelCommand(
+              newTerminalCommandId,
+              () => t('newTerminalTab'),
+              ['new terminal tab', 'new terminal', 'terminal tab', 'panel terminal'],
+              { code: 'Backquote', modifiers: ['control', 'shift'] },
+              target => controller.newTerminal(target.sessionId, target),
+            ),
+          )
+          register(
+            panelCommand(
+              splitTerminalCommandId,
+              () => t('toggleTerminalSplit'),
+              ['toggle terminal split', 'split terminal', 'terminal split', 'toggle split view', 'panel split'],
+              { code: 'Digit5', modifiers: ['control', 'shift'] },
+              target => controller.toggleSplit(target.sessionId, target),
+            ),
+          )
+          return () => {
+            for (const dispose of disposers.reverse()) dispose()
+          }
+        }, 'terminal-toggle: shortcuts')
 
         ctx.effect(
           () =>
