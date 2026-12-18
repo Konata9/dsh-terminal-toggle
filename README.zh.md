@@ -68,6 +68,12 @@ _分屏视图：同一个底部面板里左右并排显示两个终端。_
 
 ## 安装
 
+从 npm 安装：
+
+```sh
+dsh plugin --profile desktop add @konata9/dsh-terminal-toggle
+```
+
 从 GitHub 安装（无构建脚本，无需授权构建）：
 
 ```sh
@@ -82,7 +88,7 @@ dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle
 dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
 ```
 
-也可以在 Desktop 的 **插件 → 添加插件** 中粘贴 Git 地址或本地目录。
+也可以在 Desktop 的 **插件 → 添加插件** 中粘贴包名、Git 地址或本地目录。
 
 ## 配置
 
@@ -184,6 +190,23 @@ npm run setup        # 安装 Husky 钩子（npm install 后执行一次）
 只对本次暂存的文件执行格式化与自动修复。GitHub Actions
 （`.github/workflows/ci.yml`）在推送到 `main` 和每个 Pull Request 上，用
 Node 20 与 22 运行 `npm run check`。
+
+### 发布
+
+发布由 GitHub Actions 执行。先更新 `package.json` 的 `version`，运行
+`npm run check`，提交并推送 `main`，再推送对应的 tag：
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+`v*` tag 会触发 `.github/workflows/publish.yml`：检查 tag 是否正好是 `v` 加
+`package.json` 的版本号，运行完整检查，并按 npm provenance 发布。工作流使用
+`NPM_TOKEN` 仓库密钥：在 npm 创建一个只授权本包的 granular access token，
+权限选 read and write，并开启 **Bypass two-factor authentication**，然后在
+**Settings → Secrets and variables → Actions → New repository secret** 中添加。
+不要把 token 提交到仓库。
 
 ## 许可证
 

@@ -4,6 +4,9 @@
   "description": "Toggle the DeepSeek Harness terminal with Cmd/Ctrl+J as a floating panel at the bottom of the window, with multiple tabs, split view, and keyboard shortcuts.",
   "license": "MIT",
   "author": "Konata9",
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://github.com/Konata9/dsh-terminal-toggle#readme",
   "repository": {
     "type": "git",

@@ -84,6 +84,12 @@ floating layout reconnects after a page reload.
 
 ## Install
 
+From npm:
+
+```sh
+dsh plugin --profile desktop add @konata9/dsh-terminal-toggle
+```
+
 From GitHub (no build scripts, no build authorization needed):
 
 ```sh
@@ -98,8 +104,8 @@ Or from a local checkout:
 dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
 ```
 
-In the Desktop app you can also use **Plugins → Add plugin** and paste the Git
-address or the local directory.
+In the Desktop app you can also use **Plugins → Add plugin** and paste the
+package name, Git address, or local directory.
 
 ## Configure
 
@@ -242,6 +248,24 @@ after `npm install` to install the Husky hooks; `.husky/pre-commit` runs
 `lint-staged`, so a commit formats and fixes only the files it stages. GitHub Actions
 (`.github/workflows/ci.yml`) runs `npm run check` on Node 20 and 22 for every
 push to `main` and every pull request.
+
+### Publishing
+
+Publishing runs on GitHub Actions. Update `version` in `package.json`, run
+`npm run check`, commit and push `main`, then push a matching tag:
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+The `v*` tag triggers `.github/workflows/publish.yml`. It verifies that the tag
+is exactly `v` plus the `package.json` version, runs the full check, and
+publishes with npm provenance. The workflow uses the `NPM_TOKEN` repository
+secret: create a granular npm access token limited to this package with read
+and write access and **Bypass two-factor authentication** enabled, then add it
+under **Settings → Secrets and variables → Actions → New repository secret**.
+Never commit the token.
 
 ## License
 
