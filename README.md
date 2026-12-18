@@ -169,15 +169,15 @@ intercept these desktop defaults); bind allowed combinations there manually.
   a live terminal or create one, and leave the exited tab open so its output is
   kept. Those actions take over terminal tabs that are already floating as they
   are.
-- Closing the bottom panel slides it down through the bottom edge and leaves it
-  floated but out of sight (hidden, not focusable). This plugin does not add to
-  or modify DSH's native right sidebar, and the shell process is never
-  terminated by the toggle. With `prefers-reduced-motion` the slide is skipped.
+- Closing the bottom panel slides its tab bar and terminal panes down together
+  through the bottom edge, then hides the panes in place (hidden, not focusable)
+  and removes the tab bar. This plugin does not add to or modify DSH's native
+  right sidebar, and the shell process is never terminated by the toggle. With
+  `prefers-reduced-motion` the slide is skipped.
 - The panel's open state, its tab ids, the active tab, and the split partner are
   remembered per session in the browser's local storage, so a hidden panel
   stays hidden and an open panel with its split view reconnects after a page
-  reload. Records from the previous single- and multi-hidden-tab releases are
-  migrated on first load.
+  reload.
 - An existing terminal created in the right sidebar (or by DSH's **New terminal**) has
   the sidebar's grid size; when it is shown at the bottom it is fitted again and
   a program that does not repaint on resize may still need a scroll until the

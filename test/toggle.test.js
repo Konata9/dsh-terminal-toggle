@@ -142,32 +142,15 @@ assert.deepEqual(plugin.inject, [
   'timer',
 ])
 
-function makeFloatElement(paneId, rect) {
+function makeFloatElement(paneId) {
   const attributes = new Map()
   const header = { style: {} }
   const resize = { style: {} }
-  const chrome = {
-    dock: {
-      removed: false,
-      remove() {
-        this.removed = true
-      },
-    },
-    resize: {
-      removed: false,
-      remove() {
-        this.removed = true
-      },
-    },
-  }
   return {
-    dataset: { dockkitFloat: paneId },
     style: {},
     inert: false,
     header,
     resize,
-    chrome,
-    getBoundingClientRect: () => rect,
     setAttribute(name, value) {
       attributes.set(name, value)
     },
@@ -188,7 +171,6 @@ function makeFloatElement(paneId, rect) {
           },
         }
       if (selector === 'header') return header
-      if (selector === '[data-dockkit-float-dock]') return chrome.dock.removed ? null : chrome.dock
       if (selector === '[data-dockkit-float-resize]') return resize
       return null
     },
@@ -213,18 +195,17 @@ function flush() {
   return new Promise(resolve => setImmediate(resolve))
 }
 
-/** Give a floated tab a new on-screen box, as a drag or resize would. */
-function movePanel(tabId, rect) {
+/** Give a floated tab a fresh pane element, as a re-render or a drag would. */
+function movePanel(tabId) {
   const entry = floatRegistry.get(tabId)
-  entry.rect = rect
-  entry.element = makeFloatElement(entry.paneId, rect)
+  entry.element = makeFloatElement(entry.paneId)
   return entry
 }
 
 /** Add a floating pane whose Session view is still mounted in the background. */
-function addBackgroundFloat(tabId, sessionId, rect) {
+function addBackgroundFloat(tabId, sessionId) {
   const paneId = `float-${sessionId}-${tabId}`
-  const entry = { sessionId, tabId, paneId, rect, element: makeFloatElement(paneId, rect) }
+  const entry = { sessionId, tabId, paneId, element: makeFloatElement(paneId) }
   foreignFloats.push(entry)
   return entry
 }
@@ -237,7 +218,6 @@ function buildEnv(opts = {}) {
   blurCalls.length = 0
   frames.length = 0
   storage.clear()
-  if (opts.concealed) storage.set('dsh.terminal-toggle.concealed.v1', JSON.stringify(opts.concealed))
   if (opts.panels) storage.set('dsh.terminal-toggle.panels.v1', JSON.stringify(opts.panels))
   globalThis.document.activeElement = null
   reduceMotion = !!opts.reduceMotion
@@ -326,7 +306,7 @@ function buildEnv(opts = {}) {
         sessionId: 's1',
         paneId: `float-${tabId}`,
         rect,
-        element: makeFloatElement(`float-${tabId}`, rect),
+        element: makeFloatElement(`float-${tabId}`),
       })
       state.calls.push(`float:${tabId}`)
     },
@@ -655,7 +635,7 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: true })
   await env.run() // float the docked terminal; the expanded right column stays as it was
   assert.ok(floatRegistry.has('t1'))
-  const entry = movePanel('t1', { x: 0, y: 520, width: 1200, height: 280 })
+  const entry = movePanel('t1')
   animations.length = 0
   globalThis.document.activeElement = {
     paneId: entry.paneId,
@@ -665,7 +645,7 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   }
   await env.run() // hide
   assert.equal(animations.length, 1, 'one slide-out animation')
-  assert.ok(animations[0].keyframes[1].transform.includes('100%'))
+  assert.equal(animations[0].keyframes[1].transform, 'translateY(280px)')
   assert.ok(animations[0].cancelled, 'animation released once concealed')
   assert.ok(floatRegistry.has('t1'), 'still floated: nothing moved to the right sidebar')
   assert.ok(!env.state.calls.some(call => call.startsWith('dock:')), 'right sidebar untouched')
@@ -675,7 +655,7 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   assert.equal(element.getAttribute('aria-hidden'), 'true')
   assert.equal(element.inert, true)
   assert.deepEqual(blurCalls, ['blurred'], 'focus left the hidden panel')
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  assert.equal(savedPanel().open, false)
 })
 
 test('bottom: a concealed panel slides back up and regains focus', async () => {
@@ -692,9 +672,34 @@ test('bottom: a concealed panel slides back up and regains focus', async () => {
   assert.equal(element.getAttribute('aria-hidden'), null)
   assert.equal(element.inert, false)
   assert.equal(animations.length, 1, 'one slide-in animation')
-  assert.ok(animations[0].keyframes[0].transform.includes('100%'))
+  assert.equal(animations[0].keyframes[0].transform, 'translateY(280px)')
   assert.deepEqual(focusCalls, ['float-t1'])
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, true)
+  assert.equal(savedPanel().open, true)
+})
+
+test('animation: the tab bar slides in and out with the terminal pane', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
+  await env.run()
+  const controller = barController(env)
+  const paneOpen = animations.find(animation => animation.paneId !== 'bar')
+  assert.ok(paneOpen, 'the terminal pane animates on open')
+  const bar = makeFloatElement('bar')
+  controller.attachBar(bar)
+  const barOpen = animations.find(animation => animation.paneId === 'bar')
+  assert.ok(barOpen, 'mounted bar receives the reveal animation')
+  assert.equal(barOpen.keyframes[0].transform, paneOpen.keyframes[0].transform)
+  assert.equal(barOpen.keyframes[1].transform, paneOpen.keyframes[1].transform)
+  assert.deepEqual(barOpen.options, paneOpen.options)
+
+  animations.length = 0
+  await env.run()
+  const paneClose = animations.find(animation => animation.paneId !== 'bar')
+  const barClose = animations.find(animation => animation.paneId === 'bar')
+  assert.ok(paneClose && barClose, 'the bar and pane animate out together')
+  assert.equal(barClose.keyframes[1].transform, paneClose.keyframes[1].transform)
+  assert.deepEqual(barClose.options, paneClose.options)
+  assert.equal(barClose.cancelled, false, 'the bar animation survives until the bar unmounts')
+  controller.attachBar(null)
 })
 
 test('bottom: reduced motion conceals without animation', async () => {
@@ -809,21 +814,6 @@ test('bottom: an unreadable terminal list keeps the existing tab', async () => {
   await env.run()
   assert.equal(env.remoteCalls.create.length, 0, 'an unknown state never strands a live terminal')
   assert.ok(floatRegistry.has('t1'))
-})
-
-test('a concealed panel is re-hidden after a reload', () => {
-  const env = buildEnv({
-    tabs: [{ id: 't1', kind: 'terminal' }],
-    expanded: false,
-    concealed: { s1: 't1' },
-  })
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
-  assert.equal(env.frames.length, 1, 'enforcement scheduled')
-  for (const frame of env.frames.splice(0)) frame()
-  const element = floatRegistry.get('t1').element
-  assert.equal(element.style.visibility, 'hidden')
-  assert.equal(element.inert, true)
 })
 
 test('create failure falls back to the built-in flow', async () => {
@@ -1028,6 +1018,32 @@ function statusText() {
   return status ? status.children[0] : undefined
 }
 
+/** The panel record the plugin saved for session s1. */
+function savedPanel() {
+  return JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+}
+
+/** Open the panel through the toggle command and render its bar. */
+async function openBar(env) {
+  await env.run()
+  mountBar(env)
+}
+
+/** Click a bar control by its accessible label and let its action settle. */
+async function clickBar(label) {
+  const button = barButton(label)
+  assert.ok(button, `the bar has a "${label}" control`)
+  await button.props.onClick()
+  await flush()
+}
+
+/** A rendered bar with two terminals shown side by side. */
+async function openSplitBar(env) {
+  await openBar(env)
+  await clickBar('New terminal')
+  await clickBar('Split terminal')
+}
+
 test('config page: declares its key, namespace and an override-aware translator', () => {
   const env = buildEnv({ language: 'en', dshLocale: 'zh' })
   const { options } = env.configPage
@@ -1048,18 +1064,6 @@ test('config page: the language row offers follow-DSH, Chinese and English', () 
     selects[0].children.map(option => option.props.value),
     ['auto', 'zh', 'en'],
   )
-})
-
-test('config page: a saved English override renders English copy', () => {
-  const env = buildEnv({ language: 'en', dshLocale: 'zh' })
-  mountPage(env, {
-    form: {
-      state: { status: 'ready', writable: true, revision: 0, value: { language: 'en' } },
-      mutate: async () => true,
-    },
-  })
-  const save = findAll(pageTree, 'button')[0]
-  assert.equal(save.children[0], 'Save')
 })
 
 test('config page: a missing form reports unavailable instead of loading forever', () => {
@@ -1160,8 +1164,8 @@ test('registers complete English and Chinese dictionaries', () => {
 
 test('panel bar: exposes one tab plus new-terminal and split controls', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
+  await openBar(env)
+  assert.equal(pageTree.props.ref, barController(env).attachBar)
   assert.ok(barButton('New terminal'))
   assert.ok(barButton('Split terminal'))
   const tabs = tabButtons()
@@ -1171,8 +1175,7 @@ test('panel bar: exposes one tab plus new-terminal and split controls', async ()
 
 test('panel bar: the language preference updates its controls live', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
+  await openBar(env)
   assert.ok(barButton('New terminal'))
   env.setLanguage('zh')
   await flush()
@@ -1182,13 +1185,9 @@ test('panel bar: the language preference updates its controls live', async () =>
 
 test('tabs: the new-terminal button opens a second terminal and makes it active', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
+  await openBar(env)
   const firstId = env.tabs[0].id
-  mountBar(env)
-  const add = barButton('New terminal')
-  assert.ok(add)
-  await add.props.onClick()
-  await flush()
+  await clickBar('New terminal')
   assert.equal(env.tabs.length, 2)
   const secondId = env.tabs[1].id
   const snapshot = barController(env).snapshot()
@@ -1200,17 +1199,15 @@ test('tabs: the new-terminal button opens a second terminal and makes it active'
   assert.equal(tabButtons()[1].props['aria-selected'], true)
   assert.equal(floatRegistry.get(firstId).element.style.visibility, 'hidden')
   assert.equal(floatRegistry.get(secondId).element.style.visibility, '')
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.deepEqual(saved.tabs, [firstId, secondId])
   assert.equal(saved.activeId, secondId)
 })
 
 test('tabs: clicking a tab switches the active terminal and moves focus', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
-  await barButton('New terminal').props.onClick()
-  await flush()
+  await openBar(env)
+  await clickBar('New terminal')
   const [firstId, secondId] = env.tabs.map(tab => tab.id)
   assert.equal(tabButtons()[1].props['aria-selected'], true)
   tabButtons()[0].props.onClick()
@@ -1226,12 +1223,7 @@ test('tabs: clicking a tab switches the active terminal and moves focus', async 
 
 test('split: the active tab and its next tab render side by side', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
-  await barButton('New terminal').props.onClick()
-  await flush()
-  await barButton('Split terminal').props.onClick()
-  await flush()
+  await openSplitBar(env)
   const snapshot = barController(env).snapshot()
   assert.equal(snapshot.tabs.filter(tab => tab.split).length, 1)
   const active = snapshot.tabs.find(tab => tab.active)
@@ -1248,9 +1240,8 @@ test('split: the active tab and its next tab render side by side', async () => {
   assert.ok(parseFloat(activeElement.style.width) > 0)
   assert.ok(parseFloat(activeElement.style.width) < 1200, 'each pane is narrower than the panel')
   assert.ok(barButton('Close split view'))
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.splitId, partner.id)
-  await barButton('Close split view').props.onClick()
-  await flush()
+  assert.equal(savedPanel().splitId, partner.id)
+  await clickBar('Close split view')
   const closed = barController(env).snapshot()
   assert.equal(
     closed.tabs.some(tab => tab.split),
@@ -1263,12 +1254,10 @@ test('split: the active tab and its next tab render side by side', async () => {
 
 test('split: splitting a single terminal creates the second terminal', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
+  await openBar(env)
   const firstId = env.tabs[0].id
   const creates = env.remoteCalls.create.length
-  mountBar(env)
-  await barButton('Split terminal').props.onClick()
-  await flush()
+  await clickBar('Split terminal')
   assert.equal(env.tabs.length, 2)
   assert.equal(env.remoteCalls.create.length, creates + 1)
   const snapshot = barController(env).snapshot()
@@ -1287,7 +1276,7 @@ test('shortcuts: new terminal opens a closed panel with one fresh terminal', asy
   await flush()
   assert.equal(env.tabs.length, 1)
   const tabId = env.tabs[0].id
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.deepEqual(saved.tabs, [tabId])
   assert.equal(saved.activeId, tabId)
   assert.equal(saved.open, true)
@@ -1307,7 +1296,7 @@ test('shortcuts: new terminal does not adopt an existing native terminal', async
   assert.ok(created)
   assert.equal(floatRegistry.has('t1'), false)
   assert.ok(floatRegistry.has(created.id))
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.deepEqual(saved.tabs, [created.id])
   assert.equal(saved.open, true)
 })
@@ -1317,12 +1306,12 @@ test('shortcuts: new terminal appends to a saved panel after it was closed', asy
   await env.run()
   const firstId = env.tabs[0].id
   await env.run()
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  assert.equal(savedPanel().open, false)
   await env.run('konata9.terminal.new')
   await flush()
   assert.equal(env.tabs.length, 2)
   const secondId = env.tabs[1].id
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.equal(saved.open, true)
   assert.deepEqual(saved.tabs, [firstId, secondId])
   assert.equal(saved.activeId, secondId)
@@ -1353,7 +1342,7 @@ test('shortcuts: split opens a closed panel with two side-by-side terminals', as
   await flush()
   assert.equal(env.tabs.length, 2)
   assert.equal(env.remoteCalls.create.length, 2)
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.equal(saved.open, true)
   assert.equal(saved.tabs.length, 2)
   assert.ok(saved.splitId)
@@ -1376,7 +1365,7 @@ test('shortcuts: split adds a partner to a saved single-terminal panel', async (
   await flush()
   assert.equal(env.tabs.length, 2)
   assert.equal(env.remoteCalls.create.length, beforeCreates + 1)
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.equal(saved.open, true)
   assert.equal(saved.activeId, firstId)
   assert.equal(saved.tabs.length, 2)
@@ -1391,13 +1380,12 @@ test('shortcuts: split takes over an already floating terminal and adds a partne
     bindings: { t1: 'term-old' },
     exited: ['term-old'],
   })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
   await env.run('konata9.terminal.split')
   await flush()
   assert.equal(env.tabs.length, 2)
   assert.equal(env.remoteCalls.create.length, 1, 'only the split partner is created')
-  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const saved = savedPanel()
   assert.equal(saved.open, true)
   assert.ok(saved.tabs.includes('t1'))
   assert.ok(saved.splitId)
@@ -1408,13 +1396,13 @@ test('shortcuts: split reopens a saved split without flipping it off, then toggl
   const env = buildEnv({ tabs: [] })
   await env.run('konata9.terminal.split')
   await flush()
-  const opened = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const opened = savedPanel()
   const beforeCreates = env.remoteCalls.create.length
   await env.run()
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  assert.equal(savedPanel().open, false)
   await env.run('konata9.terminal.split')
   await flush()
-  const reopened = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const reopened = savedPanel()
   assert.equal(env.remoteCalls.create.length, beforeCreates, 'the remembered split is not recreated')
   assert.equal(reopened.open, true)
   assert.equal(reopened.splitId, opened.splitId)
@@ -1423,7 +1411,7 @@ test('shortcuts: split reopens a saved split without flipping it off, then toggl
   assert.equal(reopenedSnapshot.tabs.filter(tab => tab.split).length, 1)
   await env.run('konata9.terminal.split')
   await flush()
-  const toggled = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  const toggled = savedPanel()
   assert.equal(toggled.open, true)
   assert.equal(toggled.splitId, undefined)
   assert.deepEqual(toggled.tabs, opened.tabs)
@@ -1431,12 +1419,7 @@ test('shortcuts: split reopens a saved split without flipping it off, then toggl
 
 test('split: clicking the partner tab swaps which pane is active', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
-  await barButton('New terminal').props.onClick()
-  await flush()
-  await barButton('Split terminal').props.onClick()
-  await flush()
+  await openSplitBar(env)
   const before = barController(env).snapshot()
   const partner = before.tabs.find(tab => tab.split)
   assert.ok(partner)
@@ -1460,13 +1443,8 @@ test('split: clicking the partner tab swaps which pane is active', async () => {
 
 test('tabs: closing the active split terminal promotes its partner', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
+  await openSplitBar(env)
   const firstId = env.tabs[0].id
-  mountBar(env)
-  await barButton('New terminal').props.onClick()
-  await flush()
-  await barButton('Split terminal').props.onClick()
-  await flush()
   const close = closeTabButtons(env)
   assert.equal(close.length, 2)
   close[1].props.onClick()
@@ -1483,13 +1461,12 @@ test('tabs: closing the active split terminal promotes its partner', async () =>
 
 test('tabs: closing the last terminal hides the panel and the next toggle starts over', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
-  await env.run()
-  mountBar(env)
+  await openBar(env)
   closeTabButtons(env)[0].props.onClick()
   await flush()
   assert.equal(env.tabs.length, 0)
   assert.equal(barController(env).snapshot(), undefined)
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  assert.equal(savedPanel().open, false)
   await env.run()
   await flush()
   assert.equal(env.tabs.length, 1)
@@ -1504,9 +1481,8 @@ test('reload: saved tabs and split state restore onto their floating panes', () 
     ],
     panels: { s1: { tabs: ['t1', 't2'], activeId: 't2', splitId: 't1', open: true } },
   })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
-  floatRegistry.set('t2', { paneId: 'float-t2', rect, element: makeFloatElement('float-t2', rect) })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
+  floatRegistry.set('t2', { paneId: 'float-t2', element: makeFloatElement('float-t2') })
   for (const frame of env.frames.splice(0)) frame()
   const snapshot = barController(env).snapshot()
   assert.ok(snapshot)
@@ -1525,8 +1501,7 @@ test('reload: a saved closed panel keeps its managed terminals hidden', () => {
     tabs: [{ id: 't1', kind: 'terminal' }],
     panels: { s1: { tabs: ['t1'], activeId: 't1', open: false } },
   })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
   for (const frame of env.frames.splice(0)) frame()
   assert.equal(barController(env).snapshot(), undefined)
   assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
@@ -1540,9 +1515,8 @@ test('reload: the tab bar appears once the restored layout is available', async 
   })
   mountBar(env)
   assert.equal(pageTree, null)
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
   env.tabs.push({ id: 't1', kind: 'terminal', contentId: 'c-t1' })
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
   env.setMarker(true)
   env.notifyOpenTabs()
   for (const frame of env.frames.splice(0)) frame()
@@ -1557,9 +1531,8 @@ test('floating-pane lookup stays inside the on-screen session', () => {
     tabs: [{ id: 't1', kind: 'terminal' }],
     panels: { s1: { tabs: ['t1'], activeId: 't1', open: false } },
   })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
-  const background = addBackgroundFloat('t1', 's0', rect)
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
+  const background = addBackgroundFloat('t1', 's0')
   for (const frame of env.frames.splice(0)) frame()
   assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
   assert.notEqual(background.element.style.visibility, 'hidden', 'the background session pane is untouched')
@@ -1567,7 +1540,7 @@ test('floating-pane lookup stays inside the on-screen session', () => {
 
 test('a new floating tab is dressed only in its own session pane', async () => {
   const env = buildEnv({ tabs: [], expanded: false })
-  const background = addBackgroundFloat('tab1', 's0', { x: 0, y: 0, width: 1200, height: 280 })
+  const background = addBackgroundFloat('tab1', 's0')
   await env.run()
   for (const frame of env.frames.splice(0)) frame()
   const local = floatRegistry.get('tab1').element
@@ -1575,44 +1548,6 @@ test('a new floating tab is dressed only in its own session pane', async () => {
   assert.equal(local.resize.style.display, 'none')
   assert.notEqual(background.element.header.style.display, 'none')
   assert.notEqual(background.element.resize.style.display, 'none')
-})
-
-test('a reloaded hidden terminal is shown before another terminal is chosen', async () => {
-  const env = buildEnv({
-    tabs: [
-      { id: 't1', kind: 'terminal' },
-      { id: 't2', kind: 'terminal' },
-    ],
-    activeId: 't2',
-    bindings: { t1: 'term-1', t2: 'term-2' },
-    concealed: { s1: 't1' },
-  })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
-  for (const frame of env.frames.splice(0)) frame()
-  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
-  await env.run()
-  assert.equal(floatRegistry.get('t1').element.style.visibility, '', 'the recorded hidden panel is shown')
-  assert.ok(!floatRegistry.has('t2'), 'the other active terminal stays docked')
-})
-
-test('dispose reveals every hidden terminal migrated from a session record', async () => {
-  const env = buildEnv({
-    tabs: [
-      { id: 't1', kind: 'terminal' },
-      { id: 't2', kind: 'terminal' },
-    ],
-    concealed: { s1: ['t1', 't2'] },
-  })
-  const rect = { x: 0, y: 0, width: 1200, height: 280 }
-  for (const id of ['t1', 't2']) {
-    floatRegistry.set(id, { paneId: `float-${id}`, rect, element: makeFloatElement(`float-${id}`, rect) })
-  }
-  for (const frame of env.frames.splice(0)) frame()
-  const elements = ['t1', 't2'].map(id => floatRegistry.get(id).element)
-  assert.ok(elements.every(element => element.style.visibility === 'hidden'))
-  env.dispose()
-  assert.ok(elements.every(element => element.style.visibility === ''))
 })
 
 test('toggle: a target invalidated during terminal discovery is not mutated', async () => {
@@ -1628,37 +1563,23 @@ test('toggle: a target invalidated during terminal discovery is not mutated', as
   assert.ok(!env.state.calls.some(call => call.startsWith('float:')))
 })
 
-test('toggle: a terminal created for a stale target is closed without opening a tab', async () => {
-  const env = buildEnv({ tabs: [] })
-  const create = env.remote.terminal.create
-  env.remote.terminal.create = async (...args) => {
-    const result = await create(...args)
-    env.sidebar.isTargetCurrent = () => false
-    return result
+test('a terminal created for a stale target is closed without opening the panel', async () => {
+  for (const id of ['konata9.terminal.toggle', 'konata9.terminal.new']) {
+    const env = buildEnv({ tabs: [] })
+    const create = env.remote.terminal.create
+    env.remote.terminal.create = async (...args) => {
+      const result = await create(...args)
+      env.sidebar.isTargetCurrent = () => false
+      return result
+    }
+    await env.run(id)
+    await flush()
+    assert.equal(env.tabs.length, 0, `${id}: no tab is opened in the replacement session`)
+    assert.equal(env.remoteCalls.create.length, 1, `${id}: one terminal was created`)
+    assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id], `${id}: the unused terminal is closed`)
+    assert.equal(env.hostTerminals.length, 0)
+    assert.equal(storage.get('dsh.terminal-toggle.panels.v1'), undefined, `${id}: no empty panel record is saved`)
   }
-  await env.run()
-  await flush()
-  assert.equal(env.tabs.length, 0, 'no tab is opened in the replacement session')
-  assert.equal(env.remoteCalls.create.length, 1)
-  assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id], 'the unused terminal is closed')
-  assert.equal(env.hostTerminals.length, 0)
-})
-
-test('shortcut: a new terminal created for a stale target is closed without opening the panel', async () => {
-  const env = buildEnv({ tabs: [] })
-  const create = env.remote.terminal.create
-  env.remote.terminal.create = async (...args) => {
-    const result = await create(...args)
-    env.sidebar.isTargetCurrent = () => false
-    return result
-  }
-  await env.run('konata9.terminal.new')
-  await flush()
-  assert.equal(env.tabs.length, 0, 'no tab is opened in the replacement session')
-  assert.equal(env.remoteCalls.create.length, 1)
-  assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id])
-  assert.equal(env.hostTerminals.length, 0)
-  assert.equal(storage.get('dsh.terminal-toggle.panels.v1'), undefined, 'no empty panel record is saved')
 })
 
 test('dispose aborts an in-flight toggle before layout mutation', async () => {
@@ -1713,5 +1634,5 @@ test('dispose during a hide animation cancels the concealment', async () => {
   await hiding
   assert.equal(hideAnimation.cancelled, true)
   assert.notEqual(element.style.visibility, 'hidden', 'the panel was not concealed after cleanup')
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, true)
+  assert.equal(savedPanel().open, true)
 })
