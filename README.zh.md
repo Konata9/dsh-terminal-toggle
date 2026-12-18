@@ -193,8 +193,28 @@ Node 20 与 22 运行 `npm run check`。
 
 ### 发布
 
-发布由 GitHub Actions 执行。先更新 `package.json` 的 `version`，运行
-`npm run check`，提交并推送 `main`，再推送对应的 tag：
+发布由 GitHub Actions 通过 npm trusted publishing（OIDC）执行，仓库中不保存
+npm token。Trusted publishing 只能为已经在 npm 上存在的包配置，因此首次发布请
+先在已登录 npm 的本地终端执行一次（按提示输入 2FA 验证码）：
+
+```sh
+npm publish --access public
+```
+
+然后在 npmjs.com 打开发布后的包，进入 **Settings → Trusted Publishing →
+Add GitHub Actions**，填写：
+
+- Organization or user：`Konata9`
+- Repository：`dsh-terminal-toggle`
+- Workflow filename：`publish.yml`
+- Environment name：留空
+- Allowed actions：勾选 **npm publish**
+
+保存后请在两天内发布下一个版本；未使用的 trusted publisher 配置会过期。
+过期后删除并重新添加即可。
+
+发布新版本时，先更新 `package.json` 的 `version`，运行 `npm run check`，提交并
+推送 `main`，再推送对应的 tag：
 
 ```sh
 git tag v0.1.1
@@ -202,11 +222,9 @@ git push origin v0.1.1
 ```
 
 `v*` tag 会触发 `.github/workflows/publish.yml`：检查 tag 是否正好是 `v` 加
-`package.json` 的版本号，运行完整检查，并按 npm provenance 发布。工作流使用
-`NPM_TOKEN` 仓库密钥：在 npm 创建一个只授权本包的 granular access token，
-权限选 read and write，并开启 **Bypass two-factor authentication**，然后在
-**Settings → Secrets and variables → Actions → New repository secret** 中添加。
-不要把 token 提交到仓库。
+`package.json` 的版本号，运行完整检查，并按 npm provenance 发布。它通过
+GitHub 的 OIDC token（`id-token: write`）认证，因此需要 npm CLI 11.5.1 或更高，
+不需要仓库 secret。
 
 ## 许可证
 

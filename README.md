@@ -251,7 +251,28 @@ push to `main` and every pull request.
 
 ### Publishing
 
-Publishing runs on GitHub Actions. Update `version` in `package.json`, run
+Publishing runs on GitHub Actions with npm trusted publishing (OIDC); no npm
+token is stored in the repository. Trusted publishing can only be configured
+once the package exists on npm, so publish the first version once from a
+logged-in terminal (enter your 2FA code when prompted):
+
+```sh
+npm publish --access public
+```
+
+Then open the package on npmjs.com under **Settings → Trusted Publishing →
+Add GitHub Actions** and use:
+
+- Organization or user: `Konata9`
+- Repository: `dsh-terminal-toggle`
+- Workflow filename: `publish.yml`
+- Environment name: leave empty
+- Allowed actions: enable **npm publish**
+
+Save it, then make the next release within two days; an unused trusted
+publisher configuration expires. If it expires, delete it and add it again.
+
+To publish a new version, update `version` in `package.json`, run
 `npm run check`, commit and push `main`, then push a matching tag:
 
 ```sh
@@ -261,11 +282,9 @@ git push origin v0.1.1
 
 The `v*` tag triggers `.github/workflows/publish.yml`. It verifies that the tag
 is exactly `v` plus the `package.json` version, runs the full check, and
-publishes with npm provenance. The workflow uses the `NPM_TOKEN` repository
-secret: create a granular npm access token limited to this package with read
-and write access and **Bypass two-factor authentication** enabled, then add it
-under **Settings → Secrets and variables → Actions → New repository secret**.
-Never commit the token.
+publishes with npm provenance. It authenticates through GitHub's OIDC token
+(`id-token: write`), so it needs npm CLI 11.5.1 or newer and no repository
+secret.
 
 ## License
 
