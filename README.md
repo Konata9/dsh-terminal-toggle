@@ -2,7 +2,8 @@
 
 Toggle the DeepSeek Harness terminal with **Cmd/Ctrl+J** as a floating panel at
 the **bottom of the window**, spanning the conversation column like the VS Code
-panel toggle. **This plugin provides only that bottom panel.** The right sidebar
+panel toggle. The panel keeps one tab per terminal and can show two terminals
+side by side. **This plugin provides only that bottom panel.** The right sidebar
 and its terminal are DSH's native UI; this plugin adds no right-sidebar feature
 and makes no changes to it.
 
@@ -16,14 +17,34 @@ new terminal every press. The shell keeps running while the panel is hidden.
 DSH's right sidebar and its terminal, tabs, buttons, and shortcuts are native
 DSH features, are not part of this plugin, and are left unchanged.
 
-| Terminal state               | Press `Cmd/Ctrl+J`                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------ |
-| Floated at the bottom        | Slide the panel down and keep it hidden in place (process alive, right sidebar untouched). |
-| Existing docked terminal tab | Float it into a bottom panel spanning the conversation column.                             |
-| No terminal tab              | Create one sized for the panel and float it.                                               |
+| Terminal state                   | Press `Cmd/Ctrl+J`                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| Panel open                       | Slide the panel down and keep it hidden in place (processes alive, right sidebar untouched). |
+| Panel closed, tabs remembered    | Show the panel again with its active tab and split view.                                     |
+| First open, live terminal exists | Float that terminal as the first panel tab.                                                  |
+| No usable terminal               | Create one sized for the panel and float it.                                                 |
 
 DSH's built-in **New terminal** shortcut (`Ctrl+\``) and every native
 right-sidebar shortcut are DSH functionality and are left untouched.
+
+## Tabs and split view
+
+The panel's tab bar lists its own terminals. Each terminal has one tab; click
+the label to switch to it. The **+** button creates another terminal and makes
+it active, and the × on a tab closes that terminal (which ends its shell,
+unlike hiding the panel with `Cmd/Ctrl+J`). The split button shows the active
+tab and the next terminal tab side by side; with only one terminal, it creates
+the second one first. While split, clicking a tab makes it the active left
+pane, clicking the split partner swaps the two panes, and clicking the split
+button again returns to one pane. The partner stays open as a tab.
+
+The panel manages the terminals it opens: the first open adopts an existing
+floating terminal or a live right-sidebar terminal when the panel has no
+record yet, and later terminals are created with **+**. Managed tabs are
+floated; DSH's other right-sidebar terminal tabs keep their own shortcuts and
+layout. Tab ids, the active tab, the split partner, and whether the panel was
+open are stored per session, so DSH's restored floating layout reconnects after
+a page reload.
 
 ## Install
 
@@ -107,50 +128,49 @@ allow `Mod+J`); bind an allowed combination there manually.
 ## Limitations
 
 - The bottom panel is a **floating overlay**: it sits above the conversation and
-  does not push the conversation up. Its width follows the conversation column,
-  so the left and right menus stay uncovered; you can still drag it by its
-  header, and the vertical placement you leave behind is remembered for the next
-  show.
-- The panel removes dockkit's dock button and corner resize grip: it is a fixed
-  bottom overlay, so it cannot be resized or returned to the sidebar from its
-  header. Close the tab to remove it.
+  does not push the conversation up. Its width follows the conversation column
+  so the left and right menus stay uncovered. Its height is fixed at 35% of the
+  window (minimum 160px); the tab bar is not draggable and there is no resize
+  grip.
+- Each managed pane hides dockkit's native title bar and corner resize grip and
+  uses the plugin's tab bar instead, so it cannot be resized or returned to the
+  sidebar from its header. Close a terminal with the × on its tab.
 - The panel's width is re-measured every time it opens, including from hidden,
   so opening or closing a menu while it is hidden is picked up. While the panel
-  stays open a menu change is not followed until the next toggle.
-- A terminal whose shell has exited is not toggled back to: the shortcut opens a
-  new terminal instead and leaves the exited tab open, so its output is kept.
+  stays open, a window resize is followed; other layout changes may not be
+  reflected until the next toggle.
+- When the panel has no record yet, a terminal whose shell has exited is not
+  adopted: the shortcut uses a live terminal or creates one, and leaves the
+  exited tab open so its output is kept.
 - Closing the bottom panel slides it down through the bottom edge and leaves it
   floated but out of sight (hidden, not focusable). This plugin does not add to
   or modify DSH's native right sidebar, and the shell process is never
   terminated by the toggle. With `prefers-reduced-motion` the slide is skipped.
-- The hidden state is remembered per session in the browser's local storage, so
-  hidden panels stay hidden after a page reload. Several hidden panels in one
-  session are tracked independently.
-- An existing terminal tab opened by DSH's native UI (for example its
-  right-sidebar terminal or **New terminal**) has the native grid size; when it
-  is shown in the bottom panel it is fitted again and a program that does not
-  repaint on resize may still need a scroll until the shell redraws. New
-  terminals created for the panel are sized for it.
-- With several terminal tabs the toggle prefers the terminal it last floated,
-  or the most recently hidden tracked terminal when no runtime placement record
-  remains (for example after a reload), otherwise the active terminal, otherwise
-  the first. It does not cycle.
+- The panel's open state, its tab ids, the active tab, and the split partner are
+  remembered per session in the browser's local storage, so a hidden panel
+  stays hidden and an open panel with its split view reconnects after a page
+  reload. Records from the previous single- and multi-hidden-tab releases are
+  migrated on first load.
+- An existing terminal created in the right sidebar (or by **New terminal**) has
+  the sidebar's grid size; when it is shown at the bottom it is fitted again and
+  a program that does not repaint on resize may still need a scroll until the
+  shell redraws. New terminals created for the panel are sized for it.
 - Prewarm keeps one hidden shell for the session on screen. It uses one of the
   session's terminal slots and is left to DSH's idle reclamation if the page is
   reloaded before it is used.
 - The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sidebarRight`,
-  `ctx.webTerminals`, the terminal Remote) and the `plugins.row.config` slot to
-  host its bottom panel. `ctx.sidebarRight` is used only as DSH's existing
-  floating-pane mechanism; this plugin adds no right-sidebar feature.
-  `engines.dsh` pins it to `^0.3.0-rc.2`; a newer DSH may refuse it until the
-  range is reviewed.
-- Hiding the bottom panel in place relies on DSH's existing sidebar-right and
-  dockkit DOM markers (`[data-sidebar-right-session]`, `[data-dockkit-float]`
-  and the tab title's `[data-sidebar-right-tab]`) and on inline styles written
-  to that floating pane. Its width is read from the conversation column's own
-  element (`[data-conversation-content]`). These are internal to DSH; a DSH
-  update that changes them would break hiding, session scoping, or the column
-  width until this plugin is updated.
+  `ctx.webTerminals`, the terminal Remote), the `plugins.row.config` slot, and
+  the `shell.overlay` slot, which are internal APIs. `ctx.sidebarRight` is used
+  only as DSH's existing floating-terminal host; this plugin adds no
+  right-sidebar feature. `engines.dsh` pins it to `^0.3.0-rc.2`; a newer DSH may
+  refuse it until the range is reviewed.
+- Hiding the bottom panel in place relies on dockkit's floating-pane DOM markers
+  (`[data-sidebar-right-session]`, `[data-dockkit-float]`, and the tab title's
+  `[data-sidebar-right-tab]`) and on inline styles written to that pane; the tab
+  bar replaces dockkit's native header. Its width is read from the conversation
+  column's own element (`[data-conversation-content]`). These are internal to
+  DSH; a DSH update that changes them would break hiding, session isolation, tab
+  layout, or the column width until this plugin is updated.
 
 ## Compatibility
 

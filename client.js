@@ -1,12 +1,12 @@
 /**
  * Client half of @konata9/dsh-terminal-toggle.
- * Registers one keyboard command (Cmd/Ctrl+J) that toggles the built-in
- * terminal as a floating panel at the bottom of the window, spanning the
- * conversation column, plus a Configure page for the prewarm and language
- * preferences. This plugin adds no right-sidebar UI; the right sidebar and its
- * terminal are DSH's native UI. No Harness Client package is imported as a
- * module; React comes from the browser module table and all collaboration goes
- * through cordis services.
+ * Registers one keyboard command (Cmd/Ctrl+J) that toggles a floating terminal
+ * panel at the bottom of the window. The panel keeps several terminal tabs and
+ * can show two of them side by side; this plugin adds no right-sidebar UI. The
+ * right sidebar and its terminal are DSH's native UI. A Configure page holds
+ * the prewarm and language preferences. No Harness Client package is imported
+ * as a module; React comes from the browser module table and all collaboration
+ * goes through cordis services.
  */
 window.__ModuleLoader__.load({
   id: '@konata9/dsh-terminal-toggle',
@@ -17,10 +17,13 @@ window.__ModuleLoader__.load({
     const rowKey = '@konata9/dsh-terminal-toggle#terminal-toggle'
     const TERMINAL = 'terminal'
     const SHELL_KEY = 'dsh.terminal.shell'
-    const CONCEALED_KEY = 'dsh.terminal-toggle.concealed.v1'
+    const PANEL_STATE_KEY = 'dsh.terminal-toggle.panels.v1'
+    const LEGACY_CONCEALED_KEY = 'dsh.terminal-toggle.concealed.v1'
     const PREWARM_DELAY_MS = 800
     const ANIMATION_MS = 170
     const ANIMATION_TIMEOUT_MS = 260
+    const PANEL_BAR_HEIGHT = 36
+    const PANEL_SPLIT_GAP = 4
     const DEFAULT_WIDTH = 1280
     const DEFAULT_HEIGHT = 800
     const DEFAULT_FONT_SIZE = 13
@@ -38,7 +41,7 @@ window.__ModuleLoader__.load({
         noSession: 'Select a session first',
         summary: 'Cmd/Ctrl+J toggles the terminal.',
         panelHint:
-          "The terminal opens as a floating panel at the bottom of the window, spanning the conversation column. Closing it slides it out of sight while the shell keeps running. This plugin adds only the bottom panel; DSH's native right sidebar is left unchanged.",
+          "The terminal opens as a floating panel at the bottom of the window, spanning the conversation column. Use + in its tab bar to add terminals, click a tab to switch, and the split button to show two side by side. Closing the panel slides it out of sight while its shells keep running. This plugin adds only the bottom panel; DSH's native right sidebar is left unchanged.",
         prewarm: 'Prewarm terminal',
         prewarmHint:
           'Starts one hidden terminal for the session on screen so the first open is immediate. It uses one shell while the session is open.',
@@ -55,13 +58,18 @@ window.__ModuleLoader__.load({
         languageEn: 'English',
         languageHint:
           'Follow DSH uses the app language (Settings → General → Language). Pick 中文 or English to override it for this plugin only.',
+        terminal: 'Terminal',
+        newTerminal: 'New terminal',
+        splitTerminal: 'Split terminal',
+        unsplitTerminal: 'Close split view',
+        closeTerminalTab: 'Close terminal',
       },
       zh: {
         command: '切换终端',
         noSession: '请先选择会话',
         summary: '⌘/Ctrl+J 切换终端。',
         panelHint:
-          '终端作为贴住窗口底部、与对话栏同宽的悬浮面板浮出；关闭时向下滑出并原地隐藏，shell 继续运行。本插件只新增底部面板；DSH 原生右侧栏保持不变。',
+          '终端作为贴住窗口底部、与对话栏同宽的悬浮面板浮出。用标签栏的 + 新建终端、点击标签切换，或按分屏按钮并排显示两个终端。关闭面板时向下滑出并原地隐藏，shell 继续运行。本插件只新增底部面板；DSH 原生右侧栏保持不变。',
         prewarm: '预热终端',
         prewarmHint: '为当前屏幕上的会话预先启动一个隐藏终端，首次打开更快。会话打开期间会占用一个 shell。',
         save: '保存',
@@ -76,6 +84,11 @@ window.__ModuleLoader__.load({
         languageZh: '中文',
         languageEn: 'English',
         languageHint: '跟随 DSH 使用应用语言（设置 → 通用 → 语言）。选择中文或 English 可单独覆盖本插件的界面语言。',
+        terminal: '终端',
+        newTerminal: '新建终端',
+        splitTerminal: '分屏终端',
+        unsplitTerminal: '取消分屏',
+        closeTerminalTab: '关闭终端',
       },
     }
 
@@ -149,29 +162,53 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** A measured rectangle re-anchored to the conversation column. */
-    function inColumn(rect, column) {
-      return { x: column.x, y: rect.y, width: column.width, height: rect.height }
+    /** Bottom-anchored rectangle across the conversation column. */
+    function bottomRect(column, height) {
+      const boxHeight = Math.max(
+        PANEL_MIN_HEIGHT,
+        Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)),
+      )
+      return { x: column.x, y: Math.max(0, height - boxHeight), width: column.width, height: boxHeight }
+    }
+
+    /** The panel's tab bar and terminal area, with the bar inside the panel's total height. */
+    function panelGeometry() {
+      const view = globalThis.window || globalThis
+      const width = view.innerWidth || DEFAULT_WIDTH
+      const height = view.innerHeight || DEFAULT_HEIGHT
+      const column = conversationRect(width) || { x: 0, width }
+      const total = bottomRect(column, height)
+      return {
+        bar: { x: total.x, y: total.y, width: total.width, height: PANEL_BAR_HEIGHT },
+        content: {
+          x: total.x,
+          y: total.y + PANEL_BAR_HEIGHT,
+          width: total.width,
+          height: Math.max(1, total.height - PANEL_BAR_HEIGHT),
+        },
+      }
     }
 
     /**
-     * Bottom-anchored rectangle across the conversation column. Width always
-     * follows the column; a remembered rectangle only contributes its vertical
-     * placement, so a height the person dragged is kept.
+     * One rectangle per visible tab. The active tab is the left pane and the
+     * split tab the right pane, so clicking a tab can always promote it to the
+     * left without reordering the tabs themselves.
      */
-    function bottomRect(column, height, cached) {
-      const boxHeight =
-        cached && cached.height > 0
-          ? Math.min(cached.height, height)
-          : Math.max(
-              PANEL_MIN_HEIGHT,
-              Math.min(Math.round(height * PANEL_HEIGHT_RATIO), Math.max(0, height - PANEL_BOTTOM_MARGIN)),
-            )
-      const y =
-        cached && cached.height > 0
-          ? clamp(cached.y, 0, Math.max(0, height - boxHeight))
-          : Math.max(0, height - boxHeight)
-      return inColumn({ y, height: boxHeight }, column)
+    function paneLayouts(content, tabIds) {
+      const ids = []
+      for (const id of tabIds) if (id && !ids.includes(id)) ids.push(id)
+      if (ids.length === 0) return []
+      const gap = ids.length > 1 ? PANEL_SPLIT_GAP : 0
+      const width = (content.width - gap * (ids.length - 1)) / ids.length
+      return ids.map((tabId, index) => ({
+        tabId,
+        rect: {
+          x: content.x + index * (width + gap),
+          y: content.y,
+          width,
+          height: content.height,
+        },
+      }))
     }
 
     /**
@@ -216,7 +253,7 @@ window.__ModuleLoader__.load({
     /**
      * Locate the floating pane hosting a tab through dockkit's and sidebar-right's
      * DOM markers (the same contract sidebar-right's focus.ts uses). Tab ids are
-     * minted per Session, so the lookup must stay inside the owning Session's
+     * minted per Session, so the lookup stays inside the owning Session's
      * mounted Sidebar view; background Sessions remain in the document hidden.
      */
     function floatPaneOf(sessionId, tabId) {
@@ -227,8 +264,7 @@ window.__ModuleLoader__.load({
         `[data-dockkit-float] [data-sidebar-right-tab="${escapeAttribute(tabId)}"]`
       const marker = doc.querySelector(selector)
       const pane = marker && typeof marker.closest === 'function' ? marker.closest('[data-dockkit-float]') : undefined
-      const paneId = pane && pane.dataset ? pane.dataset.dockkitFloat : undefined
-      if (!pane || !paneId) return undefined
+      if (!pane) return undefined
       const box =
         typeof pane.getBoundingClientRect === 'function'
           ? pane.getBoundingClientRect()
@@ -335,37 +371,54 @@ window.__ModuleLoader__.load({
           /* nothing to undo */
         }
       },
-      /**
-       * Re-apply the column width to a panel that is already floating.
-       * `sidebar.float()` leaves a floating tab alone, so the resting box is
-       * written inline instead; dockkit's own gesture writes take over while the
-       * person drags, and the next open re-applies this again.
-       */
-      resize(element, column) {
+      /** Write the panel-controlled box onto a floating pane. */
+      place(element, rect) {
         try {
-          element.style.left = `${column.x}px`
-          element.style.width = `${column.width}px`
-        } catch (_resizeFailed) {
+          element.style.left = `${rect.x}px`
+          element.style.top = `${rect.y}px`
+          element.style.width = `${rect.width}px`
+          element.style.height = `${rect.height}px`
+        } catch (_placeFailed) {
+          /* the committed rectangle stays */
+        }
+      },
+      clearPlace(element) {
+        try {
+          for (const property of ['left', 'top', 'width', 'height']) element.style[property] = ''
+        } catch (_clearFailed) {
           /* the committed rectangle stays */
         }
       },
       /**
-       * Take dockkit's dock button and corner resize grip out of the page: this
-       * panel is a fixed bottom overlay and neither control is wanted. Removing
-       * the nodes leaves the header's drag and close controls in place; the
-       * header's structure does not change while the pane stays floated, so
-       * React updates its remaining nodes in place and does not recreate these
-       * two. The controls are removed again whenever the panel is opened.
+       * Replace dockkit's title bar with the plugin's tab strip. The native
+       * header, its dock/close buttons, and the corner resize grip stay in the
+       * DOM but are not displayed; keeping the nodes makes it safe for React to
+       * update them and lets disposal restore the ordinary floating pane.
        */
-      removeChrome(element) {
+      dress(element) {
         try {
           if (typeof element.querySelector !== 'function') return
-          for (const selector of ['[data-dockkit-float-dock]', '[data-dockkit-float-resize]']) {
-            const control = element.querySelector(selector)
-            if (control && typeof control.remove === 'function') control.remove()
-          }
-        } catch (_removeFailed) {
-          /* the header keeps its controls */
+          const header = element.querySelector('header')
+          if (header) header.style.display = 'none'
+          const resize = element.querySelector('[data-dockkit-float-resize]')
+          if (resize) resize.style.display = 'none'
+          element.style.borderTopLeftRadius = '0'
+          element.style.borderTopRightRadius = '0'
+        } catch (_dressFailed) {
+          /* the native chrome stays visible */
+        }
+      },
+      undress(element) {
+        try {
+          if (typeof element.querySelector !== 'function') return
+          const header = element.querySelector('header')
+          if (header) header.style.display = ''
+          const resize = element.querySelector('[data-dockkit-float-resize]')
+          if (resize) resize.style.display = ''
+          element.style.borderTopLeftRadius = ''
+          element.style.borderTopRightRadius = ''
+        } catch (_undressFailed) {
+          /* nothing to restore */
         }
       },
       isHidden(element) {
@@ -395,174 +448,76 @@ window.__ModuleLoader__.load({
       },
     }
 
-    /** A measured rectangle is usable only when it is a real on-screen box. */
-    function saneRect(rect, width, height) {
-      if (!rect) return undefined
-      if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return undefined
-      if (!(rect.width > 0) || !(rect.height > 0)) return undefined
-      if (rect.x < 0 || rect.y < 0 || rect.x >= width || rect.y >= height) return undefined
-      return rect
+    /**
+     * The plugin owns the terminals it creates, distinct from DSH's right
+     * sidebar terminals, so the panel's tab list is explicit rather than a view
+     * of every terminal tab. The record survives reloads alongside DSH's own
+     * floating layout.
+     */
+    function normalizePanelState(raw) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+      const tabs = []
+      if (Array.isArray(raw.tabs)) {
+        for (const id of raw.tabs) if (typeof id === 'string' && id !== '' && !tabs.includes(id)) tabs.push(id)
+      }
+      const activeId = typeof raw.activeId === 'string' && tabs.includes(raw.activeId) ? raw.activeId : undefined
+      const splitId =
+        typeof raw.splitId === 'string' && raw.splitId !== activeId && tabs.includes(raw.splitId)
+          ? raw.splitId
+          : undefined
+      return { tabs, activeId, splitId, open: raw.open === true }
     }
 
-    /**
-     * The current viewport, conversation column, and bottom-panel rectangle.
-     * Toggle and prewarm share this derivation so their terminal grids cannot
-     * drift apart when the placement rules change.
-     */
-    function panelGeometry(remembered) {
-      const view = globalThis.window || globalThis
-      const width = view.innerWidth || DEFAULT_WIDTH
-      const height = view.innerHeight || DEFAULT_HEIGHT
-      const column = conversationRect(width) || { x: 0, width }
-      const cached = remembered === undefined ? undefined : saneRect(remembered, width, height)
-      return { width, height, column, cached, rect: bottomRect(column, height, cached) }
-    }
-
-    /**
-     * Per-session record of panels hidden in place, kept in localStorage so a
-     * page reload restores the hidden state of a persisted floating panel.
-     */
-    function createConcealState(sidebar) {
-      const stored = new Map()
+    function loadPanelStates() {
+      const states = new Map()
       try {
-        const raw = globalThis.localStorage ? globalThis.localStorage.getItem(CONCEALED_KEY) : null
+        const raw = globalThis.localStorage ? globalThis.localStorage.getItem(PANEL_STATE_KEY) : null
         const parsed = raw === null ? undefined : JSON.parse(raw)
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           for (const [sessionId, value] of Object.entries(parsed)) {
-            const ids =
-              typeof value === 'string'
-                ? [value]
-                : Array.isArray(value)
-                  ? value.filter(tabId => typeof tabId === 'string' && tabId !== '')
-                  : []
-            if (ids.length > 0) stored.set(sessionId, new Set(ids))
+            const state = normalizePanelState(value)
+            if (sessionId !== '' && state) states.set(sessionId, state)
           }
         }
       } catch (_storageUnavailable) {
-        stored.clear()
+        /* the panel still works in memory for this page */
       }
-      const persist = () => {
-        try {
-          if (!globalThis.localStorage) return
-          const raw = {}
-          for (const [sessionId, tabs] of stored) {
-            if (tabs.size === 0) continue
-            const ids = [...tabs]
-            // Keep the single-panel shape readable by an older copy of the plugin.
-            raw[sessionId] = ids.length === 1 ? ids[0] : ids
-          }
-          globalThis.localStorage.setItem(CONCEALED_KEY, JSON.stringify(raw))
-        } catch (_storageUnavailable) {
-          /* the state stays in memory for this page */
-        }
-      }
-      const listed = (sessionId, tabId) => {
-        const inventory = sidebar.openTabs
-        if (!inventory || typeof inventory.getSnapshot !== 'function') return false
-        return inventory
-          .getSnapshot()
-          .some(entry => entry.sessionId === sessionId && entry.tabId === tabId && entry.kind === TERMINAL)
-      }
-      const remember = (sessionId, tabId) => {
-        let tabs = stored.get(sessionId)
-        if (tabs === undefined) {
-          tabs = new Set()
-          stored.set(sessionId, tabs)
-        }
-        if (tabs.has(tabId)) return
-        tabs.add(tabId)
-        persist()
-      }
-      const removeRecord = (sessionId, tabId) => {
-        const tabs = stored.get(sessionId)
-        if (tabs === undefined || !tabs.delete(tabId)) return
-        if (tabs.size === 0) stored.delete(sessionId)
-        persist()
-      }
-      const reveal = (sessionId, tabId) => {
-        const floated = floatPaneOf(sessionId, tabId)
-        if (floated && panel.isHidden(floated.element)) panel.show(floated.element)
-      }
-      const forget = (sessionId, tabId) => {
-        removeRecord(sessionId, tabId)
-        reveal(sessionId, tabId)
-      }
-      const hiddenTab = sessionId => {
-        const tabs = stored.get(sessionId)
-        if (tabs === undefined) return undefined
-        let latest
-        for (const tabId of tabs) latest = tabId
-        return latest
-      }
-      /** Re-hide panels that are still in the layout but lost their concealment. */
-      const enforce = () => {
-        if (stored.size === 0) return
-        for (const [sessionId, tabs] of [...stored]) {
-          for (const tabId of [...tabs]) {
-            if (!listed(sessionId, tabId)) {
-              forget(sessionId, tabId)
-              continue
-            }
-            const floated = floatPaneOf(sessionId, tabId)
-            if (floated && !panel.isHidden(floated.element)) panel.hide(floated.element)
-          }
-        }
-      }
-      const revealAll = () => {
-        for (const [sessionId, tabs] of stored) for (const tabId of tabs) reveal(sessionId, tabId)
-      }
-      /** Follow layout and DOM changes; returns a disposer that reveals every panel. */
-      function watch() {
-        let frame
-        let timerFrame = false
-        const schedule = () => {
-          if (frame !== undefined) return
-          const raf = globalThis.requestAnimationFrame
-          if (typeof raf === 'function') {
-            frame = raf(() => {
-              frame = undefined
-              enforce()
+      // The previous build stored one hidden tab id, or several in one session.
+      // Adopt those records once so upgrading does not leave the tabs visible.
+      try {
+        const raw = globalThis.localStorage ? globalThis.localStorage.getItem(LEGACY_CONCEALED_KEY) : null
+        const parsed = raw === null ? undefined : JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [sessionId, value] of Object.entries(parsed)) {
+            if (states.has(sessionId)) continue
+            const ids = (typeof value === 'string' ? [value] : Array.isArray(value) ? value : []).filter(
+              tabId => typeof tabId === 'string' && tabId !== '',
+            )
+            const tabs = [...new Set(ids)]
+            if (tabs.length === 0) continue
+            states.set(sessionId, {
+              tabs,
+              activeId: tabs[tabs.length - 1],
+              splitId: undefined,
+              open: false,
             })
-          } else {
-            timerFrame = true
-            frame = setTimeout(() => {
-              frame = undefined
-              enforce()
-            }, 16)
           }
         }
-        const offTabs =
-          sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function'
-            ? sidebar.openTabs.subscribe(schedule)
-            : undefined
-        const offMounted =
-          sidebar.mounted && typeof sidebar.mounted.subscribe === 'function'
-            ? sidebar.mounted.subscribe(schedule)
-            : undefined
-        const Observer = globalThis.MutationObserver
-        let observer
-        if (typeof Observer === 'function' && globalThis.document) {
-          observer = new Observer(schedule)
-          observer.observe(globalThis.document.documentElement || globalThis.document, {
-            childList: true,
-            subtree: true,
-          })
-        }
-        schedule()
-        return () => {
-          if (frame !== undefined) {
-            if (timerFrame) clearTimeout(frame)
-            else if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(frame)
-          }
-          if (offTabs) offTabs()
-          if (offMounted) offMounted()
-          if (observer) observer.disconnect()
-          revealAll()
-          stored.clear()
-          persist()
-        }
+      } catch (_legacyUnavailable) {
+        /* ignore an unreadable legacy record */
       }
-      return { remember, forget, hiddenTab, watch }
+      return states
+    }
+
+    function savePanelStates(states) {
+      try {
+        if (!globalThis.localStorage) return
+        const serialized = {}
+        for (const [sessionId, state] of states) serialized[sessionId] = state
+        globalThis.localStorage.setItem(PANEL_STATE_KEY, JSON.stringify(serialized))
+      } catch (_storageUnavailable) {
+        /* the in-memory state is still authoritative for this page */
+      }
     }
 
     /**
@@ -698,11 +653,6 @@ window.__ModuleLoader__.load({
       return sidebar.tabsIn(sessionId).filter(tab => tab.kind === TERMINAL)
     }
 
-    /** Remember a panel's rectangle for the next open; `column` re-anchors it. */
-    function rememberPanel(context, sessionId, tabId, rect, column) {
-      context.bottomState.set(sessionId, { tabId, rect: column === undefined ? rect : inColumn(rect, column) })
-    }
-
     /**
      * Open a terminal tab bound to an existing terminal identity; returns its
      * tab. The explicit bind mirrors the built-in Agent-terminal flow so the
@@ -725,29 +675,45 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Open a terminal tab and float it at the given rectangle. Everything after
-     * the last async step runs synchronously, so the panel is already floating
-     * before React commits the tab's temporary docked placement. Every await
-     * revalidates the captured target, and a terminal this call acquired is
-     * closed when the target or the plugin has gone away.
+     * Create a terminal, open its tab at the given rectangle, and float it in
+     * one synchronous layout turn. Every await revalidates the request, and a
+     * terminal this call acquired is closed when the request or the plugin has
+     * gone away. The target exists only for the command's fallback path; the
+     * panel's own buttons create a fresh terminal.
      */
-    async function openFloatedTerminal(context, target, rect) {
+    async function createFloatedTerminal(context, request) {
       const { ctx, sidebar, takePrewarmed, signal } = context
-      const sessionId = target.sessionId
-      const current = () => !signal.aborted && sidebar.isTargetCurrent(target)
+      const { sessionId, target, rect, current } = request
       const discard = id => {
         if (id !== undefined) void closeTerminal(ctx, sessionId, id)
       }
+      const fallback = () => {
+        if (target === undefined || !current()) return undefined
+        const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
+        const wasExpanded = sidebar.isExpanded()
+        try {
+          sidebar.openTabFromTarget(TERMINAL, target)
+        } catch (error) {
+          console.error('[terminal-toggle] fallback tab open failed', error)
+          return undefined
+        }
+        const tab = newTerminalTab(sidebar, sessionId, before)
+        if (tab === undefined) return undefined
+        if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
+        sidebar.float(tab.id, rect)
+        return tab
+      }
+
       let id = await takePrewarmed(sessionId)
       if (id !== undefined) {
         if (!current()) {
           discard(id)
-          return 'cancelled'
+          return undefined
         }
         const listed = await terminalListed(ctx, sessionId, id)
         if (!current()) {
           discard(id)
-          return 'cancelled'
+          return undefined
         }
         if (listed === false) {
           discard(id)
@@ -755,25 +721,21 @@ window.__ModuleLoader__.load({
         }
       }
       if (id === undefined) {
-        if (signal.aborted) return 'cancelled'
+        if (signal && signal.aborted) return undefined
         id = await createTerminal(ctx, sessionId, rect, signal)
-        if (id === undefined) return current() ? 'failed' : 'cancelled'
+        if (id === undefined) return current() ? fallback() : undefined
         if (!current()) {
           discard(id)
-          return 'cancelled'
+          return undefined
         }
         if ((await terminalListed(ctx, sessionId, id)) === false) {
           discard(id)
-          return current() ? 'failed' : 'cancelled'
+          return current() ? fallback() : undefined
         }
         if (!current()) {
           discard(id)
-          return 'cancelled'
+          return undefined
         }
-      }
-      if (!current()) {
-        discard(id)
-        return 'cancelled'
       }
       // The sidebar may have been opened while the terminal was being created;
       // snapshot its state as late as possible before touching the layout.
@@ -784,30 +746,15 @@ window.__ModuleLoader__.load({
       } catch (error) {
         console.error('[terminal-toggle] terminal tab open failed', error)
         discard(id)
-        return current() ? 'failed' : 'cancelled'
+        return current() ? fallback() : undefined
       }
       if (tab === undefined) {
         discard(id)
-        return current() ? 'failed' : 'cancelled'
+        return current() ? fallback() : undefined
       }
-      floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
-      return 'opened'
-    }
-
-    /**
-     * Float a terminal at the given rectangle, remember it, and restore the
-     * sidebar's expansion. A tab that was just opened docked expanded the
-     * column; collapse it before floating so DSH never settles an expanded empty
-     * root (which would seed a default page) and never renders an intermediate
-     * open state.
-     */
-    function floatAndRemember(context, sessionId, tabId, rect, wasExpanded) {
-      const { sidebar, concealState, signal } = context
       if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
-      sidebar.float(tabId, rect)
-      rememberPanel(context, sessionId, tabId, rect)
-      concealState.forget(sessionId, tabId)
-      whenFloated(sessionId, tabId, element => panel.removeChrome(element), signal)
+      sidebar.float(tab.id, rect)
+      return tab
     }
 
     /**
@@ -830,71 +777,623 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Toggle the terminal as a floating panel at the bottom: a shown panel
-     * slides down and stays hidden in place (nothing on the right side changes);
-     * a hidden panel slides back up; a docked terminal is floated to the bottom;
-     * no terminal means creating one and floating it.
+     * Owns the bottom terminal panel. A tab is a terminal tab this plugin
+     * created and floated; DSH's docked right-sidebar terminals keep their own
+     * tabs and shortcuts. The panel shows the active tab, or the active tab and
+     * one split partner side by side. Its open/active/split state and tab ids
+     * live in localStorage so DSH's restored floating layout reconnects after a
+     * reload.
      */
-    async function toggleBottom(context, target) {
-      const { ctx, sidebar, bottomState, concealState, signal } = context
-      const sessionId = target.sessionId
-      const current = () => !signal.aborted && sidebar.isTargetCurrent(target)
-      const recorded = bottomState.get(sessionId)
-      const terminals = await liveTerminalTabs(ctx, sessionId, terminalTabsOf(sidebar, sessionId))
-      if (!current()) return
-      let tab = recorded ? terminals.find(candidate => candidate.id === recorded.tabId) : undefined
-      if (!tab) {
-        const active = sidebar.active()
-        const hidden = concealState.hiddenTab(sessionId)
-        tab =
-          (hidden === undefined ? undefined : terminals.find(candidate => candidate.id === hidden)) ||
-          terminals.find(candidate => candidate.id === (active && active.id)) ||
-          terminals[0]
+    function createPanelController(context) {
+      const { sidebar } = context
+      const signal = context.signal
+      const states = loadPanelStates()
+      const listeners = new Set()
+      const busy = new Set()
+      const closing = new Set()
+      const pendingFloat = new Map()
+      let disposed = false
+      let observer
+      let offMounted
+      let offTabs
+      let offLocale
+      let offResize
+      let frame
+      let timerFrame = false
+      let lastSession
+      let lastBarVisible
+      let lastBarGeometry
+
+      function currentSession() {
+        const mounted = sidebar.mounted
+        if (!mounted || typeof mounted.getSnapshot !== 'function') return undefined
+        return mounted.getSnapshot()
       }
-      const geometry = panelGeometry(tab && recorded && recorded.tabId === tab.id ? recorded.rect : undefined)
-      const { width, height, column, cached, rect } = geometry
-      if (tab) {
-        const floated = floatPaneOf(sessionId, tab.id)
-        if (floated) {
-          if (panel.isHidden(floated.element)) {
-            panel.show(floated.element)
-            panel.resize(floated.element, column)
-            panel.removeChrome(floated.element)
-            concealState.forget(sessionId, tab.id)
-            rememberPanel(context, sessionId, tab.id, cached || saneRect(floated.rect, width, height) || rect, column)
-            const animation = await animatePanel(floated.element, false, signal)
-            if (signal.aborted) {
-              if (animation && typeof animation.cancel === 'function') animation.cancel()
-              return
-            }
-            panel.focus(floated.element)
-            return
+
+      /** A captured command target or the on-screen Session is still the one this action owns. */
+      function stillCurrent(sessionId, target) {
+        if (disposed || (signal && signal.aborted)) return false
+        if (target === undefined) return currentSession() === sessionId
+        return typeof sidebar.isTargetCurrent === 'function' ? sidebar.isTargetCurrent(target) : true
+      }
+
+      function notify() {
+        if (disposed) return
+        for (const listener of [...listeners]) {
+          try {
+            listener()
+          } catch (_listenerFailed) {
+            /* one listener must not stop the others */
           }
-          const live = saneRect(floated.rect, width, height) || cached || rect
-          rememberPanel(context, sessionId, tab.id, live, column)
-          const animation = await animatePanel(floated.element, true, signal)
-          if (signal.aborted) {
-            if (animation && typeof animation.cancel === 'function') animation.cancel()
-            return
+        }
+      }
+
+      function subscribe(listener) {
+        if (typeof listener !== 'function') return () => {}
+        if (!disposed) listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+
+      function recordsOf(sessionId) {
+        const all = sidebar.tabsIn(sessionId)
+        const terminals = new Map()
+        for (const tab of Array.isArray(all) ? all : []) {
+          if (tab && tab.kind === TERMINAL && typeof tab.id === 'string') terminals.set(tab.id, tab)
+        }
+        return { all: Array.isArray(all) ? all : [], terminals }
+      }
+
+      /**
+       * A store with no tabs may simply not have been adopted yet. The seat's
+       * session marker distinguishes a truly empty layout from a store that is
+       * not ready, so a reload never prunes the ids DSH is about to restore.
+       */
+      function layoutReady(sessionId, all) {
+        if (all.length > 0) return true
+        const doc = globalThis.document
+        if (!doc || typeof doc.querySelector !== 'function') return true
+        try {
+          return !!doc.querySelector(`[data-sidebar-right-session="${escapeAttribute(sessionId)}"]`)
+        } catch (_markerUnavailable) {
+          return false
+        }
+      }
+
+      /** Resolve which live tabs are visible and which one is active when a saved id has gone. */
+      function resolvePanelView(tabs, activeId, splitId) {
+        let active = tabs.includes(activeId) ? activeId : undefined
+        let split = splitId !== undefined && splitId !== active && tabs.includes(splitId) ? splitId : undefined
+        if (active === undefined && tabs.length > 0) active = tabs.find(id => id !== split) || tabs[0]
+        if (split === active) split = undefined
+        return { activeId: active, splitId: split }
+      }
+
+      function liveTabsOf(state, all) {
+        const ids = new Set()
+        for (const tab of Array.isArray(all) ? all : []) {
+          if (tab && tab.kind === TERMINAL && typeof tab.id === 'string') ids.add(tab.id)
+        }
+        return state.tabs.filter(tabId => ids.has(tabId))
+      }
+
+      /** Drop ids whose tabs DSH no longer has, then repair the active/split pair. */
+      function reconcile(state, terminals, ready) {
+        if (!ready) return false
+        const tabs = state.tabs.filter(id => terminals.has(id))
+        const view = resolvePanelView(tabs, state.activeId, state.splitId)
+        let changed = tabs.length !== state.tabs.length
+        if (changed) state.tabs = tabs
+        if (state.activeId !== view.activeId) {
+          state.activeId = view.activeId
+          changed = true
+        }
+        if (state.splitId !== view.splitId) {
+          state.splitId = view.splitId
+          changed = true
+        }
+        if (state.tabs.length === 0 && state.open) {
+          state.open = false
+          changed = true
+        }
+        return changed
+      }
+
+      function save() {
+        savePanelStates(states)
+      }
+
+      function schedule() {
+        if (disposed || (signal && signal.aborted) || frame !== undefined) return
+        const raf = globalThis.requestAnimationFrame
+        if (typeof raf === 'function') {
+          frame = raf(() => {
+            frame = undefined
+            sync()
+          })
+        } else {
+          timerFrame = true
+          frame = setTimeout(() => {
+            frame = undefined
+            sync()
+          }, 16)
+        }
+      }
+
+      /** Run one async action per session at a time, logging failures and scheduling a sync. */
+      function runExclusive(sessionId, label, task) {
+        if (disposed || (signal && signal.aborted) || busy.has(sessionId)) return Promise.resolve()
+        busy.add(sessionId)
+        return (async () => {
+          try {
+            await task()
+          } catch (error) {
+            console.error(`[terminal-toggle] ${label} failed`, error)
+          } finally {
+            busy.delete(sessionId)
+            schedule()
           }
-          panel.hide(floated.element)
-          if (animation && typeof animation.cancel === 'function') animation.cancel()
-          panel.blur(floated.element)
-          concealState.remember(sessionId, tab.id)
+        })()
+      }
+
+      /**
+       * Float a managed tab that is still docked (normally only after DSH
+       * restored a layout in a different shape). The sidebar's expansion is
+       * preserved when `float` itself expanded it by accident.
+       */
+      function pendingFor(sessionId) {
+        let tabs = pendingFloat.get(sessionId)
+        if (tabs === undefined) {
+          tabs = new Set()
+          pendingFloat.set(sessionId, tabs)
+        }
+        return tabs
+      }
+
+      function requestFloat(sessionId, tabId, rect) {
+        const pending = pendingFor(sessionId)
+        if (pending.has(tabId)) return
+        pending.add(tabId)
+        try {
+          const wasExpanded = sidebar.isExpanded()
+          sidebar.float(tabId, rect)
+          if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded()
+        } catch (_floatFailed) {
+          pending.delete(tabId)
           return
         }
-        const wasExpanded = sidebar.isExpanded()
-        floatAndRemember(context, sessionId, tab.id, rect, wasExpanded)
-        return
+        whenFloated(
+          sessionId,
+          tabId,
+          () => {
+            pending.delete(tabId)
+            if (!disposed) schedule()
+          },
+          signal,
+        )
       }
-      const opened = await openFloatedTerminal(context, target, rect)
-      if (opened !== 'failed' || !current()) return
-      const before = new Set(sidebar.tabsIn(sessionId).map(candidate => candidate.id))
-      const wasExpanded = sidebar.isExpanded()
-      sidebar.openTabFromTarget(TERMINAL, target)
-      const fallback = newTerminalTab(sidebar, sessionId, before)
-      if (fallback === undefined) return
-      floatAndRemember(context, sessionId, fallback.id, rect, wasExpanded)
+
+      function applyLayout(sessionId, state, terminals, layout) {
+        const pending = pendingFloat.get(sessionId)
+        if (pending) {
+          for (const tabId of [...pending]) if (!state.tabs.includes(tabId)) pending.delete(tabId)
+        }
+        const visibleIds = state.open ? [state.activeId, state.splitId] : []
+        const visible = new Map(paneLayouts(layout.content, visibleIds).map(entry => [entry.tabId, entry.rect]))
+        for (const tabId of state.tabs) {
+          if (!terminals.has(tabId)) continue
+          const floated = floatPaneOf(sessionId, tabId)
+          if (!floated) {
+            requestFloat(sessionId, tabId, layout.content)
+            continue
+          }
+          pendingFloat.get(sessionId)?.delete(tabId)
+          panel.dress(floated.element)
+          if (visible.has(tabId)) {
+            panel.show(floated.element)
+            panel.place(floated.element, visible.get(tabId))
+          } else {
+            panel.hide(floated.element)
+          }
+        }
+      }
+
+      function visiblePanels(sessionId, state) {
+        if (!state.open) return []
+        const ids = [state.activeId, state.splitId].filter(Boolean)
+        const elements = []
+        for (const tabId of ids) {
+          const floated = floatPaneOf(sessionId, tabId)
+          if (floated && !panel.isHidden(floated.element)) elements.push(floated.element)
+        }
+        return elements
+      }
+
+      function focusActive(sessionId, state) {
+        if (state.activeId === undefined) return
+        const id = state.activeId
+        const floated = floatPaneOf(sessionId, id)
+        if (floated) {
+          panel.focus(floated.element)
+          return
+        }
+        whenFloated(
+          sessionId,
+          id,
+          element => {
+            if (!disposed && currentSession() === sessionId) panel.focus(element)
+          },
+          signal,
+        )
+      }
+
+      async function closePanel(sessionId, state) {
+        closing.add(sessionId)
+        notify()
+        let closed = false
+        try {
+          const elements = visiblePanels(sessionId, state)
+          const animations = await Promise.all(elements.map(element => animatePanel(element, true, signal)))
+          if (disposed || (signal && signal.aborted)) return
+          for (const element of elements) {
+            panel.hide(element)
+            panel.blur(element)
+          }
+          for (const animation of animations) {
+            if (animation && typeof animation.cancel === 'function') animation.cancel()
+          }
+          closed = true
+        } finally {
+          closing.delete(sessionId)
+          if (closed) {
+            state.open = false
+            save()
+            for (const tabId of state.tabs) {
+              const floated = floatPaneOf(sessionId, tabId)
+              if (floated) panel.hide(floated.element)
+            }
+          }
+          notify()
+          schedule()
+        }
+      }
+
+      function adoptFloatingTabs(sessionId) {
+        const floats = terminalTabsOf(sidebar, sessionId).filter(tab => floatPaneOf(sessionId, tab.id))
+        if (floats.length === 0) return undefined
+        const active = sidebar.active()
+        const chosen = active && floats.some(tab => tab.id === active.id) ? active.id : floats[floats.length - 1].id
+        return {
+          tabs: floats.map(tab => tab.id),
+          activeId: chosen,
+          splitId: undefined,
+          open: false,
+        }
+      }
+
+      async function openPanel(sessionId, target, existing) {
+        let state = existing
+        if (state === undefined) {
+          state = adoptFloatingTabs(sessionId)
+          if (state === undefined) {
+            const terminals = await liveTerminalTabs(context.ctx, sessionId, terminalTabsOf(sidebar, sessionId))
+            if (!stillCurrent(sessionId, target)) return
+            if (terminals.length > 0) {
+              const active = sidebar.active()
+              const chosen = active && terminals.some(tab => tab.id === active.id) ? active.id : terminals[0].id
+              state = { tabs: [chosen], activeId: chosen, splitId: undefined, open: false }
+            }
+          }
+          if (state !== undefined) states.set(sessionId, state)
+        }
+        if (state !== undefined) {
+          const { all, terminals } = recordsOf(sessionId)
+          reconcile(state, terminals, layoutReady(sessionId, all))
+        }
+        if (state === undefined || state.tabs.length === 0) {
+          const tab = await createFloatedTerminal(context, {
+            sessionId,
+            target,
+            rect: panelGeometry().content,
+            current: () => stillCurrent(sessionId, target),
+          })
+          if (tab === undefined) {
+            return
+          }
+          if (state === undefined) {
+            state = { tabs: [], activeId: undefined, splitId: undefined, open: false }
+            states.set(sessionId, state)
+          }
+          state.tabs.push(tab.id)
+          state.activeId = tab.id
+          state.splitId = undefined
+        } else if (state.activeId === undefined) {
+          state.activeId = state.tabs[0]
+        }
+        state.open = true
+        save()
+        notify()
+        sync()
+        const layout = panelGeometry()
+        const visible = paneLayouts(layout.content, [state.activeId, state.splitId])
+        const elements = []
+        for (const entry of visible) {
+          const floated = floatPaneOf(sessionId, entry.tabId)
+          if (floated && !panel.isHidden(floated.element)) elements.push(floated.element)
+        }
+        await Promise.all(elements.map(element => animatePanel(element, false, signal)))
+        if (disposed || (signal && signal.aborted) || !stillCurrent(sessionId, target)) return
+        focusActive(sessionId, state)
+      }
+
+      /**
+       * Toggle the panel for the session on screen. Closing slides every visible
+       * pane down and hides it in place; opening slides it back up and focuses
+       * the active terminal.
+       */
+      function toggle(sessionId, target) {
+        if (!stillCurrent(sessionId, target)) return Promise.resolve()
+        return runExclusive(sessionId, 'toggle', async () => {
+          sync()
+          if (!stillCurrent(sessionId, target)) return
+          const state = states.get(sessionId)
+          if (state !== undefined && state.open) await closePanel(sessionId, state)
+          else await openPanel(sessionId, target, state)
+        })
+      }
+
+      /** Add a terminal tab and make it the active (left) pane. */
+      function newTerminal(sessionId) {
+        if (!stillCurrent(sessionId)) return Promise.resolve()
+        const state = states.get(sessionId)
+        if (state === undefined || !state.open) return Promise.resolve()
+        return runExclusive(sessionId, 'new terminal', async () => {
+          const layout = panelGeometry()
+          const left = paneLayouts(layout.content, ['new', state.splitId])[0]
+          const tab = await createFloatedTerminal(context, {
+            sessionId,
+            rect: left.rect,
+            current: () => stillCurrent(sessionId),
+          })
+          if (tab === undefined || !stillCurrent(sessionId)) return
+          state.tabs.push(tab.id)
+          state.activeId = tab.id
+          state.open = true
+          save()
+          notify()
+          sync()
+          focusActive(sessionId, state)
+        })
+      }
+
+      /** The next terminal tab after the active one, wrapping at the end. */
+      function nextTab(state) {
+        if (state.tabs.length < 2) return undefined
+        const start = state.tabs.indexOf(state.activeId)
+        for (let step = 1; step <= state.tabs.length; step += 1) {
+          const id = state.tabs[(start + step + state.tabs.length) % state.tabs.length]
+          if (id !== undefined && id !== state.activeId) return id
+        }
+        return undefined
+      }
+
+      /** Toggle side-by-side view, creating a second terminal when there is none. */
+      function toggleSplit(sessionId) {
+        if (disposed || busy.has(sessionId) || !stillCurrent(sessionId)) return Promise.resolve()
+        const state = states.get(sessionId)
+        if (state === undefined || !state.open || state.activeId === undefined) return Promise.resolve()
+        if (state.splitId !== undefined) {
+          state.splitId = undefined
+          save()
+          notify()
+          sync()
+          focusActive(sessionId, state)
+          return Promise.resolve()
+        }
+        const partner = nextTab(state)
+        if (partner !== undefined) {
+          state.splitId = partner
+          save()
+          notify()
+          sync()
+          focusActive(sessionId, state)
+          return Promise.resolve()
+        }
+        return runExclusive(sessionId, 'split', async () => {
+          const layout = panelGeometry()
+          const right = paneLayouts(layout.content, [state.activeId, 'new'])[1]
+          const tab = await createFloatedTerminal(context, {
+            sessionId,
+            rect: right.rect,
+            current: () => stillCurrent(sessionId),
+          })
+          if (tab === undefined || !stillCurrent(sessionId)) return
+          state.tabs.push(tab.id)
+          state.splitId = tab.id
+          save()
+          notify()
+          sync()
+          focusActive(sessionId, state)
+        })
+      }
+
+      /**
+       * Make a tab active. In split view, clicking the partner swaps the two
+       * panes; clicking any other tab replaces the left pane and leaves the
+       * partner on the right.
+       */
+      function selectTab(sessionId, tabId) {
+        if (disposed || busy.has(sessionId) || !stillCurrent(sessionId)) return
+        const state = states.get(sessionId)
+        if (state === undefined || !state.open || !state.tabs.includes(tabId)) return
+        if (state.activeId === tabId) {
+          focusActive(sessionId, state)
+          return
+        }
+        if (state.splitId === tabId) {
+          state.splitId = state.activeId
+          state.activeId = tabId
+        } else {
+          state.activeId = tabId
+        }
+        save()
+        notify()
+        sync()
+        focusActive(sessionId, state)
+      }
+
+      /**
+       * Close one terminal. The right-sidebar close handler owns the PTY; the
+       * panel only removes the tab from its own record and promotes whatever
+       * should remain visible.
+       */
+      function closeTab(sessionId, tabId) {
+        if (disposed || busy.has(sessionId) || !stillCurrent(sessionId)) return
+        const state = states.get(sessionId)
+        if (state === undefined || !state.tabs.includes(tabId)) return
+        try {
+          sidebar.close(tabId)
+        } catch (_closeFailed) {
+          return
+        }
+        const wasActive = state.activeId === tabId
+        if (state.splitId === tabId) state.splitId = undefined
+        state.tabs = state.tabs.filter(id => id !== tabId)
+        if (wasActive) {
+          state.activeId = state.splitId !== undefined ? state.splitId : state.tabs[0]
+          if (state.activeId === state.splitId) state.splitId = undefined
+        }
+        if (state.tabs.length === 0) {
+          state.open = false
+          state.activeId = undefined
+          state.splitId = undefined
+        }
+        save()
+        notify()
+        sync()
+        if (state.open) focusActive(sessionId, state)
+      }
+
+      /** What the tab bar renders, for the on-screen session. */
+      function snapshot(sessionId) {
+        const id = sessionId === undefined ? currentSession() : sessionId
+        if (id === undefined) return undefined
+        const state = states.get(id)
+        if (state === undefined || !state.open || state.tabs.length === 0) return undefined
+        const all = sidebar.tabsIn(id)
+        const tabs = liveTabsOf(state, all)
+        if (!layoutReady(id, Array.isArray(all) ? all : [])) return undefined
+        if (tabs.length === 0) return undefined
+        const view = resolvePanelView(tabs, state.activeId, state.splitId)
+        return {
+          sessionId: id,
+          bar: panelGeometry().bar,
+          tabs: tabs.map(tabId => ({
+            id: tabId,
+            active: tabId === view.activeId,
+            split: tabId === view.splitId,
+          })),
+        }
+      }
+
+      function sync() {
+        if (disposed || (signal && signal.aborted)) return
+        const sessionId = currentSession()
+        const sessionChanged = sessionId !== lastSession
+        if (sessionChanged) {
+          lastSession = sessionId
+          pendingFloat.clear()
+        }
+        if (sessionId === undefined || closing.has(sessionId)) {
+          if (sessionChanged) notify()
+          return
+        }
+        const state = states.get(sessionId)
+        if (state === undefined) {
+          if (sessionChanged) notify()
+          return
+        }
+        const { all, terminals } = recordsOf(sessionId)
+        const ready = layoutReady(sessionId, all)
+        const changed = reconcile(state, terminals, ready)
+        if (changed) save()
+        const layout = panelGeometry()
+        const geometry = `${layout.bar.x}:${layout.bar.y}:${layout.bar.width}:${layout.bar.height}`
+        const geometryChanged = geometry !== lastBarGeometry
+        lastBarGeometry = geometry
+        const barVisible = state.open && state.tabs.length > 0 && ready
+        const visibilityChanged = barVisible !== lastBarVisible
+        lastBarVisible = barVisible
+        if (changed || sessionChanged || visibilityChanged || geometryChanged) {
+          notify()
+        }
+        applyLayout(sessionId, state, terminals, layout)
+      }
+
+      function restore() {
+        for (const [sessionId, state] of states) {
+          for (const tabId of state.tabs) {
+            const floated = floatPaneOf(sessionId, tabId)
+            if (!floated) continue
+            panel.undress(floated.element)
+            panel.clearPlace(floated.element)
+            panel.show(floated.element)
+          }
+        }
+      }
+
+      function watch() {
+        lastSession = currentSession()
+        lastBarVisible = undefined
+        lastBarGeometry = undefined
+        const mounted = sidebar.mounted
+        if (mounted && typeof mounted.subscribe === 'function') offMounted = mounted.subscribe(schedule)
+        if (sidebar.openTabs && typeof sidebar.openTabs.subscribe === 'function')
+          offTabs = sidebar.openTabs.subscribe(schedule)
+        try {
+          const locale = context.ctx && context.ctx.locale
+          if (locale && typeof locale.subscribe === 'function') offLocale = locale.subscribe(() => notify())
+        } catch (_localeUnavailable) {
+          /* labels refresh on the next command */
+        }
+        const Observer = globalThis.MutationObserver
+        if (typeof Observer === 'function' && globalThis.document) {
+          observer = new Observer(schedule)
+          observer.observe(globalThis.document.documentElement || globalThis.document, {
+            childList: true,
+            subtree: true,
+          })
+        }
+        try {
+          const view = globalThis.window
+          if (view && typeof view.addEventListener === 'function') {
+            const onResize = () => {
+              notify()
+              schedule()
+            }
+            view.addEventListener('resize', onResize)
+            offResize = () => view.removeEventListener('resize', onResize)
+          }
+        } catch (_resizeUnavailable) {
+          /* the panel still opens at its then-current size */
+        }
+        schedule()
+        return () => {
+          disposed = true
+          if (frame !== undefined) {
+            if (timerFrame) clearTimeout(frame)
+            else if (typeof globalThis.cancelAnimationFrame === 'function') globalThis.cancelAnimationFrame(frame)
+            frame = undefined
+          }
+          if (offMounted) offMounted()
+          if (offTabs) offTabs()
+          if (offLocale) offLocale()
+          if (offResize) offResize()
+          if (observer) observer.disconnect()
+          restore()
+        }
+      }
+
+      return { subscribe, snapshot, toggle, newTerminal, toggleSplit, selectTab, closeTab, notify, watch }
     }
 
     /**
@@ -956,8 +1455,7 @@ window.__ModuleLoader__.load({
             if (entries.has(onScreen)) return
             const entry = { id: undefined, pending: undefined }
             entries.set(onScreen, entry)
-            const rect = panelGeometry().rect
-            entry.pending = createTerminal(ctx, onScreen, rect, signal)
+            entry.pending = createTerminal(ctx, onScreen, panelGeometry().content, signal)
               .then(id => {
                 if (entries.get(onScreen) !== entry) {
                   if (id !== undefined) void closeTerminal(ctx, onScreen, id)
@@ -994,20 +1492,191 @@ window.__ModuleLoader__.load({
       return { take, watch }
     }
 
-    /** Run one toggle for a captured target, with a per-session re-entrancy guard. */
-    function runToggle(context, target) {
-      const { sidebar, busy } = context
-      const sessionId = target.sessionId
-      if (busy.has(sessionId)) return undefined
-      busy.add(sessionId)
-      return Promise.resolve()
-        .then(() => (sidebar.isTargetCurrent(target) ? toggleBottom(context, target) : undefined))
-        .catch(error => {
-          console.error('[terminal-toggle] toggle failed', error)
-        })
-        .finally(() => {
-          busy.delete(sessionId)
-        })
+    const panelBarStyles = {
+      bar: {
+        position: 'fixed',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '4px',
+        padding: '0 6px',
+        boxSizing: 'border-box',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        borderRadius: 'var(--dsw-radius-panel) var(--dsw-radius-panel) 0 0',
+        boxShadow: 'var(--dsw-elevation-prominent)',
+        color: 'var(--dsw-alias-label-primary)',
+        pointerEvents: 'auto',
+        font: 'inherit',
+      },
+      tabs: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '2px',
+        flex: '1 1 auto',
+        minWidth: 0,
+        height: '100%',
+        overflowX: 'auto',
+        overflowY: 'hidden',
+        scrollbarWidth: 'none',
+      },
+      tab: {
+        display: 'flex',
+        alignItems: 'center',
+        flex: '0 1 auto',
+        minWidth: 0,
+        maxWidth: '180px',
+        height: '28px',
+        borderRadius: 'var(--dsw-radius-sm)',
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+      tabActive: {
+        background: 'var(--dsw-alias-bg-l1)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontWeight: '600',
+      },
+      tabSplit: {
+        background: 'var(--dsw-alias-bg-l1)',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      tabLabel: {
+        height: '100%',
+        maxWidth: '150px',
+        padding: '0 0 0 10px',
+        overflow: 'hidden',
+        border: 'none',
+        background: 'transparent',
+        color: 'inherit',
+        font: 'inherit',
+        fontSize: '12px',
+        lineHeight: 1,
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+        cursor: 'pointer',
+      },
+      tabClose: {
+        flex: 'none',
+        width: '22px',
+        height: '28px',
+        padding: 0,
+        border: 'none',
+        background: 'transparent',
+        color: 'inherit',
+        font: 'inherit',
+        fontSize: '14px',
+        lineHeight: 1,
+        opacity: 0.7,
+        cursor: 'pointer',
+      },
+      action: {
+        flex: 'none',
+        width: '28px',
+        height: '28px',
+        padding: 0,
+        border: 'none',
+        borderRadius: 'var(--dsw-radius-sm)',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+        font: 'inherit',
+        fontSize: '16px',
+        lineHeight: 1,
+        cursor: 'pointer',
+      },
+      actionActive: {
+        background: 'var(--dsw-alias-bg-l1)',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+    }
+
+    /** The bar above the terminal panes: tabs, new terminal, and split. */
+    function TerminalPanelBar(props) {
+      const controller = props.controller
+      const translate = props.translate
+      const [, setVersion] = React.useState(0)
+      React.useEffect(
+        function () {
+          return controller.subscribe(function () {
+            setVersion(version => version + 1)
+          })
+        },
+        [controller],
+      )
+      const snapshot = controller.snapshot()
+      if (snapshot === undefined) return null
+      const bar = snapshot.bar
+      const splitActive = snapshot.tabs.some(tab => tab.split)
+      const splitLabel = splitActive ? translate('unsplitTerminal') : translate('splitTerminal')
+      return React.createElement(
+        'div',
+        {
+          style: {
+            ...panelBarStyles.bar,
+            left: `${bar.x}px`,
+            top: `${bar.y}px`,
+            width: `${bar.width}px`,
+            height: `${bar.height}px`,
+          },
+        },
+        React.createElement(
+          'div',
+          { style: panelBarStyles.tabs, role: 'tablist' },
+          ...snapshot.tabs.map((tab, index) =>
+            React.createElement(
+              'div',
+              {
+                key: tab.id,
+                style: {
+                  ...panelBarStyles.tab,
+                  ...(tab.active ? panelBarStyles.tabActive : tab.split ? panelBarStyles.tabSplit : {}),
+                },
+              },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': tab.active,
+                  style: panelBarStyles.tabLabel,
+                  onClick: () => controller.selectTab(snapshot.sessionId, tab.id),
+                },
+                `${translate('terminal')} ${index + 1}`,
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  style: panelBarStyles.tabClose,
+                  'aria-label': translate('closeTerminalTab'),
+                  title: translate('closeTerminalTab'),
+                  onClick: () => controller.closeTab(snapshot.sessionId, tab.id),
+                },
+                '×',
+              ),
+            ),
+          ),
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: panelBarStyles.action,
+            'aria-label': translate('newTerminal'),
+            title: translate('newTerminal'),
+            onClick: () => controller.newTerminal(snapshot.sessionId),
+          },
+          '+',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: { ...panelBarStyles.action, ...(splitActive ? panelBarStyles.actionActive : {}) },
+            'aria-label': splitLabel,
+            'aria-pressed': splitActive,
+            title: splitLabel,
+            onClick: () => controller.toggleSplit(snapshot.sessionId),
+          },
+          '◫',
+        ),
+      )
     }
 
     const formStyles = {
@@ -1244,20 +1913,15 @@ window.__ModuleLoader__.load({
           return key
         }
         const sidebar = ctx.sidebarRight
-        const bottomState = new Map()
-        const busy = new Set()
         const lifetime = new AbortController()
-        const concealState = createConcealState(sidebar)
         const prewarmer = createPrewarmer(ctx, sidebar, config, ctx.timer, lifetime.signal)
         const context = {
           ctx,
           sidebar,
-          bottomState,
-          busy,
-          concealState,
           takePrewarmed: sessionId => prewarmer.take(sessionId),
           signal: lifetime.signal,
         }
+        const controller = createPanelController(context)
 
         ctx.effect(() => {
           let unregister = ctx.locale.register(namespace, dictionaries)
@@ -1267,6 +1931,7 @@ window.__ModuleLoader__.load({
               ? ref.subscribe(() => {
                   unregister()
                   unregister = ctx.locale.register(namespace, dictionaries)
+                  controller.notify()
                 })
               : undefined
           return () => {
@@ -1275,7 +1940,7 @@ window.__ModuleLoader__.load({
           }
         }, 'terminal-toggle: copy')
 
-        ctx.effect(() => concealState.watch(), 'terminal-toggle: concealment')
+        ctx.effect(() => controller.watch(), 'terminal-toggle: panels')
 
         ctx.effect(() => prewarmer.watch(), 'terminal-toggle: prewarm')
 
@@ -1295,7 +1960,7 @@ window.__ModuleLoader__.load({
               resolve: () => {
                 const target = sidebar.commandTarget(null)
                 if (target === undefined) return { status: 'blocked', reason: t('noSession') }
-                return { status: 'handled', run: () => runToggle(context, target) }
+                return { status: 'handled', run: () => controller.toggle(target.sessionId, target) }
               },
             })
           } catch (error) {
@@ -1320,12 +1985,25 @@ window.__ModuleLoader__.load({
           'terminal-toggle: config page',
         )
 
-        // Registered last, so cordis disposes it first. Only the toggle reads
-        // bottomState; the concealment and prewarm effects keep their own state
-        // and still run their disposers afterwards.
+        ctx.effect(
+          () =>
+            ctx.slots.inject('shell.overlay', () =>
+              ctx.slots.register(
+                {
+                  name: 'shell.overlay',
+                  id: 'konata9-terminal-toggle.panel',
+                  order: 100,
+                  inject: () => ({ controller, translate: t }),
+                },
+                TerminalPanelBar,
+              ),
+            ),
+          'terminal-toggle: panel bar',
+        )
+
+        // Registered last, so cordis disposes it first.
         ctx.effect(
           () => () => {
-            bottomState.clear()
             lifetime.abort()
           },
           'terminal-toggle: lifetime',

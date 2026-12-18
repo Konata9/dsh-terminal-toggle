@@ -18,6 +18,7 @@ const storage = new Map()
 const frames = []
 let reduceMotion = false
 let conversationAnchor = undefined
+let sidebarMarkerPresent = true
 let captured = null
 
 globalThis.requestAnimationFrame = callback => {
@@ -51,6 +52,9 @@ globalThis.document = {
   activeElement: null,
   documentElement: {},
   querySelector(selector) {
+    if (selector.includes('data-sidebar-right-session') && !selector.includes('data-sidebar-right-tab')) {
+      return sidebarMarkerPresent ? {} : null
+    }
     if (selector.includes('data-conversation-content')) {
       if (!conversationAnchor) return null
       return {
@@ -140,6 +144,8 @@ assert.deepEqual(plugin.inject, [
 
 function makeFloatElement(paneId, rect) {
   const attributes = new Map()
+  const header = { style: {} }
+  const resize = { style: {} }
   const chrome = {
     dock: {
       removed: false,
@@ -158,6 +164,8 @@ function makeFloatElement(paneId, rect) {
     dataset: { dockkitFloat: paneId },
     style: {},
     inert: false,
+    header,
+    resize,
     chrome,
     getBoundingClientRect: () => rect,
     setAttribute(name, value) {
@@ -179,8 +187,9 @@ function makeFloatElement(paneId, rect) {
             focusCalls.push(paneId)
           },
         }
+      if (selector === 'header') return header
       if (selector === '[data-dockkit-float-dock]') return chrome.dock.removed ? null : chrome.dock
-      if (selector === '[data-dockkit-float-resize]') return chrome.resize.removed ? null : chrome.resize
+      if (selector === '[data-dockkit-float-resize]') return resize
       return null
     },
     animate(keyframes, options) {
@@ -229,8 +238,10 @@ function buildEnv(opts = {}) {
   frames.length = 0
   storage.clear()
   if (opts.concealed) storage.set('dsh.terminal-toggle.concealed.v1', JSON.stringify(opts.concealed))
+  if (opts.panels) storage.set('dsh.terminal-toggle.panels.v1', JSON.stringify(opts.panels))
   globalThis.document.activeElement = null
   reduceMotion = !!opts.reduceMotion
+  sidebarMarkerPresent = opts.marker !== false
   conversationAnchor =
     opts.column === undefined
       ? undefined
@@ -262,7 +273,7 @@ function buildEnv(opts = {}) {
     activeId: opts.activeId ?? null,
     counter: tabs.length,
     calls: [],
-    mounted: opts.mounted ?? null,
+    mounted: opts.mounted === undefined ? 's1' : opts.mounted,
     createOk: opts.createOk ?? true,
     noSession: !!opts.noSession,
   }
@@ -318,6 +329,14 @@ function buildEnv(opts = {}) {
         element: makeFloatElement(`float-${tabId}`, rect),
       })
       state.calls.push(`float:${tabId}`)
+    },
+    close(tabId) {
+      const index = tabs.findIndex(tab => tab.id === tabId)
+      if (index < 0) return
+      tabs.splice(index, 1)
+      floatRegistry.delete(tabId)
+      state.calls.push(`close:${tabId}`)
+      notifyOpenTabs()
     },
     commandTarget: () => {
       if (state.noSession) return undefined
@@ -423,7 +442,9 @@ function buildEnv(opts = {}) {
   }
   let command = null
   let configPage = null
+  let panelBar = null
   let dictionaries = undefined
+  const localeListeners = new Set()
   const cleanups = []
   const ctx = {
     sidebarRight: sidebar,
@@ -445,7 +466,12 @@ function buildEnv(opts = {}) {
         dictionaries = dicts
         localeRegisterCalls += 1
         localeRevision += 1
+        notify(localeListeners)
         return () => {}
+      },
+      subscribe(fn) {
+        localeListeners.add(fn)
+        return () => localeListeners.delete(fn)
       },
     },
     shortcuts: {
@@ -460,7 +486,8 @@ function buildEnv(opts = {}) {
         return () => {}
       },
       register(options, component) {
-        configPage = { options, component }
+        if (options.name === 'plugins.row.config') configPage = { options, component }
+        if (options.name === 'shell.overlay') panelBar = { options, component }
         return () => {}
       },
     },
@@ -478,10 +505,10 @@ function buildEnv(opts = {}) {
     tabs,
     cleanups,
     dictionaries,
+    remote,
     remoteCalls,
     hostTerminals,
     bindCalls,
-    remote,
     timers,
     frames,
     listeners: {
@@ -491,6 +518,7 @@ function buildEnv(opts = {}) {
       openTabs: openTabsListeners,
     },
     configPage,
+    panelBar,
     setPrewarm(next) {
       prewarmValue = next
       notify(prewarmListeners)
@@ -504,6 +532,9 @@ function buildEnv(opts = {}) {
       state.mounted = next
       notify(mountedListeners)
     },
+    setMarker(next) {
+      sidebarMarkerPresent = next
+    },
     notifyOpenTabs,
     async run() {
       const resolution = command.resolve()
@@ -513,6 +544,10 @@ function buildEnv(opts = {}) {
     },
     fireTimer(index = timers.length - 1) {
       timers[index].fn()
+    },
+    /** Run every effect disposer in cordis order (the most recent effect first). */
+    dispose() {
+      for (const cleanup of [...cleanups].reverse()) if (typeof cleanup === 'function') cleanup()
     },
   }
 }
@@ -612,7 +647,7 @@ test('bottom: floated terminal slides down and stays concealed in place', async 
   assert.equal(element.getAttribute('aria-hidden'), 'true')
   assert.equal(element.inert, true)
   assert.deepEqual(blurCalls, ['blurred'], 'focus left the hidden panel')
-  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.concealed.v1')).s1, 't1')
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
 })
 
 test('bottom: a concealed panel slides back up and regains focus', async () => {
@@ -621,6 +656,7 @@ test('bottom: a concealed panel slides back up and regains focus', async () => {
   await env.run() // conceal
   assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
   animations.length = 0
+  focusCalls.length = 0
   await env.run() // reveal in place
   const element = floatRegistry.get('t1').element
   assert.equal(element.style.visibility, '')
@@ -630,7 +666,7 @@ test('bottom: a concealed panel slides back up and regains focus', async () => {
   assert.equal(animations.length, 1, 'one slide-in animation')
   assert.ok(animations[0].keyframes[0].transform.includes('100%'))
   assert.deepEqual(focusCalls, ['float-t1'])
-  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, true)
 })
 
 test('bottom: reduced motion conceals without animation', async () => {
@@ -641,18 +677,6 @@ test('bottom: reduced motion conceals without animation', async () => {
   assert.equal(animations.length, 0)
   assert.ok(floatRegistry.has('t1'))
   assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
-})
-
-test('bottom: a rectangle recorded before the window shrank is replaced, not reused', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }] })
-  await env.run() // float at the 800px-height default
-  movePanel('t1', { x: 0, y: 520, width: 1200, height: 280 })
-  globalThis.window.innerHeight = 300
-  await env.run() // hide: the stale rectangle is below the new viewport
-  globalThis.window.innerHeight = 800
-  floatRegistry.delete('t1') // dock it by hand
-  await env.run() // show: re-float with the rectangle recorded at 300px
-  assert.deepEqual(floatRegistry.get('t1').rect, { x: 0, y: 140, width: 1200, height: 160 })
 })
 
 test('bottom: the panel spans the conversation column, leaving both menus uncovered', async () => {
@@ -673,20 +697,6 @@ test('bottom: a conversation inside the right column is not the anchor', async (
   assert.equal(rect.width, 1200)
 })
 
-test('bottom: a remembered height is kept while the width follows the column', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, column: { left: 260, width: 640 } })
-  await env.run() // float
-  movePanel('t1', { x: 260, y: 400, width: 640, height: 400 })
-  await env.run() // hide: records the live rectangle
-  floatRegistry.delete('t1') // the person docks the panel back by hand
-  await env.run() // show: re-floats
-  const rect = floatRegistry.get('t1').rect
-  assert.equal(rect.x, 260)
-  assert.equal(rect.width, 640)
-  assert.equal(rect.y, 400)
-  assert.equal(rect.height, 400, 'the dragged height is remembered')
-})
-
 test('bottom: opening a concealed panel re-applies the current column width', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false, column: { left: 260, width: 640 } })
   await env.run() // float
@@ -699,43 +709,18 @@ test('bottom: opening a concealed panel re-applies the current column width', as
   assert.equal(element.style.width, '500px')
 })
 
-test('bottom: every open removes the dock and resize controls', async () => {
+test('bottom: managed panes hide the native header and resize grip', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], expanded: false })
   await env.run() // float
   for (const frame of env.frames.splice(0)) frame()
   const first = floatRegistry.get('t1').element
-  assert.equal(first.chrome.dock.removed, true, 'the dock-back button is gone after floating')
-  assert.equal(first.chrome.resize.removed, true, 'the corner resize grip is gone after floating')
+  assert.equal(first.header.style.display, 'none', 'the native title bar is replaced by the tab strip')
+  assert.equal(first.resize.style.display, 'none', 'the corner resize grip is not offered')
   await env.run() // conceal
-  first.chrome.dock.removed = false
-  first.chrome.resize.removed = false
   await env.run() // open
-  const { chrome } = floatRegistry.get('t1').element
-  assert.equal(chrome.dock.removed, true, 'the controls are removed again when the panel reopens')
-  assert.equal(chrome.resize.removed, true)
-})
-
-test('bottom: a same-numbered floating tab in another session is ignored', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  const local = { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) }
-  floatRegistry.set('t1', local)
-  const background = addBackgroundFloat('t1', 's0', rect)
-  await env.run()
-  assert.equal(local.element.style.visibility, 'hidden', 'the current session panel is concealed')
-  assert.notEqual(background.element.style.visibility, 'hidden', 'the background session panel is untouched')
-})
-
-test('floating a new tab removes chrome only from its own session pane', async () => {
-  const env = buildEnv({ tabs: [], expanded: false })
-  const background = addBackgroundFloat('tab1', 's0', { x: 0, y: 520, width: 1200, height: 280 })
-  await env.run()
-  for (const frame of env.frames.splice(0)) frame()
-  const local = floatRegistry.get('tab1').element
-  assert.equal(local.chrome.dock.removed, true)
-  assert.equal(local.chrome.resize.removed, true)
-  assert.equal(background.element.chrome.dock.removed, false, 'the background pane keeps its chrome')
-  assert.equal(background.element.chrome.resize.removed, false)
+  const reopened = floatRegistry.get('t1').element
+  assert.equal(reopened.header.style.display, 'none', 'the chrome stays hidden when the panel reopens')
+  assert.equal(reopened.resize.style.display, 'none')
 })
 
 test('prewarm creates the terminal at the conversation column width', async () => {
@@ -811,132 +796,6 @@ test('a concealed panel is re-hidden after a reload', () => {
   const element = floatRegistry.get('t1').element
   assert.equal(element.style.visibility, 'hidden')
   assert.equal(element.inert, true)
-})
-
-test('a reloaded hidden terminal is revealed before another terminal is chosen', async () => {
-  const env = buildEnv({
-    tabs: [
-      { id: 't1', kind: 'terminal' },
-      { id: 't2', kind: 'terminal' },
-    ],
-    activeId: 't2',
-    bindings: { t1: 'term-1', t2: 'term-2' },
-    concealed: { s1: 't1' },
-  })
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
-  for (const frame of env.frames.splice(0)) frame()
-  const hidden = floatRegistry.get('t1').element
-  assert.equal(hidden.style.visibility, 'hidden')
-  await env.run()
-  assert.equal(hidden.style.visibility, '', 'the recorded hidden panel is shown')
-  assert.ok(!floatRegistry.has('t2'), 'the other active terminal stays docked')
-  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
-})
-
-test('dispose reveals every tracked hidden panel in a session', async () => {
-  const env = buildEnv({
-    tabs: [
-      { id: 't1', kind: 'terminal' },
-      { id: 't2', kind: 'terminal' },
-    ],
-    bindings: { t1: 'term-1', t2: 'term-2' },
-    concealed: { s1: ['t1', 't2'] },
-  })
-  const rect = { x: 0, y: 520, width: 1200, height: 280 }
-  for (const id of ['t1', 't2']) {
-    floatRegistry.set(id, { paneId: `float-${id}`, rect, element: makeFloatElement(`float-${id}`, rect) })
-  }
-  for (const frame of env.frames.splice(0)) frame()
-  const elements = ['t1', 't2'].map(id => floatRegistry.get(id).element)
-  assert.ok(elements.every(element => element.style.visibility === 'hidden'))
-  for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
-  assert.ok(elements.every(element => element.style.visibility === ''))
-  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
-})
-
-test('toggle: a target invalidated during terminal discovery is not mutated', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
-  const list = env.remote.terminal.list
-  env.remote.terminal.list = async () => {
-    const result = await list()
-    env.sidebar.isTargetCurrent = () => false
-    return result
-  }
-  await env.run()
-  assert.ok(!floatRegistry.has('t1'), 'the stale target was not floated')
-  assert.ok(!env.state.calls.some(call => call.startsWith('float:')))
-})
-
-test('toggle: a terminal created for a stale target is closed without opening a tab', async () => {
-  const env = buildEnv({ tabs: [] })
-  const create = env.remote.terminal.create
-  env.remote.terminal.create = async (...args) => {
-    const result = await create(...args)
-    env.sidebar.isTargetCurrent = () => false
-    return result
-  }
-  await env.run()
-  await flush()
-  assert.equal(env.tabs.length, 0, 'no tab is opened in the replacement session')
-  assert.equal(env.remoteCalls.create.length, 1)
-  assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id], 'the unused terminal is closed')
-  assert.equal(env.hostTerminals.length, 0)
-})
-
-test('dispose aborts an in-flight toggle before layout mutation', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
-  let release
-  const list = env.remote.terminal.list
-  env.remote.terminal.list = () =>
-    new Promise(resolve => {
-      release = () => {
-        resolve(list())
-      }
-    })
-  const running = env.run()
-  await flush()
-  assert.equal(typeof release, 'function', 'terminal discovery is pending')
-  for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
-  release()
-  await running
-  assert.ok(!floatRegistry.has('t1'), 'disposal prevents the stale continuation from floating')
-  assert.ok(!env.state.calls.some(call => call.startsWith('float:')))
-})
-
-test('dispose during a hide animation cancels the concealment', async () => {
-  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
-  await env.run() // float
-  const element = floatRegistry.get('t1').element
-  animations.length = 0
-  let hideAnimation
-  element.animate = () => {
-    let rejectFinished
-    const animation = {
-      paneId: 'float-t1',
-      keyframes: [],
-      options: {},
-      cancelled: false,
-      finished: new Promise((_, reject) => {
-        rejectFinished = reject
-      }),
-      cancel() {
-        this.cancelled = true
-        rejectFinished(new Error('animation cancelled'))
-      },
-    }
-    animations.push(animation)
-    hideAnimation = animation
-    return animation
-  }
-  const hiding = env.run()
-  await flush()
-  assert.ok(hideAnimation, 'the hide animation started')
-  for (const cleanup of [...env.cleanups].reverse()) if (typeof cleanup === 'function') cleanup()
-  await hiding
-  assert.equal(hideAnimation.cancelled, true)
-  assert.notEqual(element.style.visibility, 'hidden', 'the panel was not concealed after cleanup')
-  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
 })
 
 test('create failure falls back to the built-in flow', async () => {
@@ -1030,7 +889,7 @@ test('dispose releases every layout subscription', async () => {
   assert.equal(env.listeners.openTabs.size, 0)
 })
 
-test('dispose reveals concealed panels and clears state', async () => {
+test('dispose reveals managed panels and restores their native chrome', async () => {
   const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }] })
   await env.run()
   await env.run() // conceal
@@ -1038,7 +897,10 @@ test('dispose reveals concealed panels and clears state', async () => {
   assert.equal(element.style.visibility, 'hidden')
   for (const cleanup of env.cleanups) if (typeof cleanup === 'function') cleanup()
   assert.equal(element.style.visibility, '')
-  assert.equal(storage.get('dsh.terminal-toggle.concealed.v1'), '{}')
+  assert.equal(element.style.left, '')
+  assert.equal(element.style.top, '')
+  assert.equal(element.header.style.display, '')
+  assert.equal(element.resize.style.display, '')
 })
 
 test('language: auto follows the DSH active locale', () => {
@@ -1085,7 +947,6 @@ function pageProps(env, over = {}) {
   return {
     view: 'page',
     form: { state: { status: 'ready', writable: true, revision: 0, value: {} }, mutate: async () => true },
-    t: key => `dsh:${key}`,
     translate: env.configPage.options.inject().translate,
     useLocale: () => 0,
     ...over,
@@ -1099,6 +960,33 @@ function mountPage(env, over = {}) {
   hookStates = []
   renderPage()
   return pageTree
+}
+
+/** Render the terminal tab bar with the controller its inject face exposes. */
+function mountBar(env) {
+  const face = env.panelBar.options.inject()
+  pageComponent = env.panelBar.component
+  pagePropsCurrent = { controller: face.controller, translate: face.translate }
+  hookStates = []
+  renderPage()
+  return pageTree
+}
+
+function barController(env) {
+  return env.panelBar.options.inject().controller
+}
+
+function barButton(label) {
+  return findAll(pageTree, 'button').find(button => button.props && button.props['aria-label'] === label)
+}
+
+function tabButtons() {
+  return findAll(pageTree, 'button').filter(button => button.props && button.props.role === 'tab')
+}
+
+function closeTabButtons(env) {
+  const label = env.panelBar.options.inject().translate('closeTerminalTab')
+  return findAll(pageTree, 'button').filter(button => button.props && button.props['aria-label'] === label)
 }
 
 function statusText() {
@@ -1219,7 +1107,7 @@ test('registers complete English and Chinese dictionaries', () => {
   const used = [
     ...new Set(
       [
-        ...source.matchAll(/\bt\(['"]([A-Za-z0-9_]+)['"]\)/g),
+        ...source.matchAll(/\b(?:t|translate)\(['"]([A-Za-z0-9_]+)['"]\)/g),
         ...source.matchAll(/\blabelKey:\s*['"]([A-Za-z0-9_]+)['"]/g),
       ].map(match => match[1]),
     ),
@@ -1234,4 +1122,397 @@ test('registers complete English and Chinese dictionaries', () => {
     Object.keys(dicts.en).sort(),
     'every declared key is used and every used key is declared',
   )
+})
+
+test('panel bar: exposes one tab plus new-terminal and split controls', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  assert.ok(barButton('New terminal'))
+  assert.ok(barButton('Split terminal'))
+  const tabs = tabButtons()
+  assert.equal(tabs.length, 1)
+  assert.equal(tabs[0].props['aria-selected'], true)
+})
+
+test('panel bar: the language preference updates its controls live', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  assert.ok(barButton('New terminal'))
+  env.setLanguage('zh')
+  await flush()
+  assert.ok(barButton('新建终端'))
+  assert.ok(barButton('分屏终端'))
+})
+
+test('tabs: the new-terminal button opens a second terminal and makes it active', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  const firstId = env.tabs[0].id
+  mountBar(env)
+  const add = barButton('New terminal')
+  assert.ok(add)
+  await add.props.onClick()
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  const secondId = env.tabs[1].id
+  const snapshot = barController(env).snapshot()
+  assert.deepEqual(
+    snapshot.tabs.map(tab => tab.id),
+    [firstId, secondId],
+  )
+  assert.equal(snapshot.tabs[1].active, true)
+  assert.equal(tabButtons()[1].props['aria-selected'], true)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, 'hidden')
+  assert.equal(floatRegistry.get(secondId).element.style.visibility, '')
+  const saved = JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1
+  assert.deepEqual(saved.tabs, [firstId, secondId])
+  assert.equal(saved.activeId, secondId)
+})
+
+test('tabs: clicking a tab switches the active terminal and moves focus', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  await barButton('New terminal').props.onClick()
+  await flush()
+  const [firstId, secondId] = env.tabs.map(tab => tab.id)
+  assert.equal(tabButtons()[1].props['aria-selected'], true)
+  tabButtons()[0].props.onClick()
+  await flush()
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs[0].active, true)
+  assert.equal(snapshot.tabs[1].active, false)
+  assert.equal(tabButtons()[0].props['aria-selected'], true)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, '')
+  assert.equal(floatRegistry.get(secondId).element.style.visibility, 'hidden')
+  assert.equal(focusCalls[focusCalls.length - 1], `float-${firstId}`)
+})
+
+test('split: the active tab and its next tab render side by side', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  await barButton('New terminal').props.onClick()
+  await flush()
+  await barButton('Split terminal').props.onClick()
+  await flush()
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs.filter(tab => tab.split).length, 1)
+  const active = snapshot.tabs.find(tab => tab.active)
+  const partner = snapshot.tabs.find(tab => tab.split)
+  assert.ok(active && partner)
+  assert.notEqual(active.id, partner.id)
+  const activeElement = floatRegistry.get(active.id).element
+  const partnerElement = floatRegistry.get(partner.id).element
+  assert.equal(activeElement.style.visibility, '')
+  assert.equal(partnerElement.style.visibility, '')
+  assert.equal(activeElement.style.top, partnerElement.style.top)
+  assert.ok(parseFloat(activeElement.style.left) < parseFloat(partnerElement.style.left))
+  assert.equal(parseFloat(activeElement.style.width), parseFloat(partnerElement.style.width))
+  assert.ok(parseFloat(activeElement.style.width) > 0)
+  assert.ok(parseFloat(activeElement.style.width) < 1200, 'each pane is narrower than the panel')
+  assert.ok(barButton('Close split view'))
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.splitId, partner.id)
+  await barButton('Close split view').props.onClick()
+  await flush()
+  const closed = barController(env).snapshot()
+  assert.equal(
+    closed.tabs.some(tab => tab.split),
+    false,
+  )
+  assert.equal(floatRegistry.get(partner.id).element.style.visibility, 'hidden')
+  assert.equal(floatRegistry.get(active.id).element.style.visibility, '')
+  assert.equal(parseFloat(floatRegistry.get(active.id).element.style.width), 1200)
+})
+
+test('split: splitting a single terminal creates the second terminal', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  const firstId = env.tabs[0].id
+  const creates = env.remoteCalls.create.length
+  mountBar(env)
+  await barButton('Split terminal').props.onClick()
+  await flush()
+  assert.equal(env.tabs.length, 2)
+  assert.equal(env.remoteCalls.create.length, creates + 1)
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs.length, 2)
+  assert.equal(snapshot.tabs.filter(tab => tab.split).length, 1)
+  assert.equal(snapshot.tabs[0].id, firstId)
+  assert.equal(snapshot.tabs[0].active, true)
+  assert.equal(snapshot.tabs[1].split, true)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, '')
+  assert.equal(floatRegistry.get(env.tabs[1].id).element.style.visibility, '')
+})
+
+test('split: clicking the partner tab swaps which pane is active', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  await barButton('New terminal').props.onClick()
+  await flush()
+  await barButton('Split terminal').props.onClick()
+  await flush()
+  const before = barController(env).snapshot()
+  const partner = before.tabs.find(tab => tab.split)
+  assert.ok(partner)
+  const firstTab = tabButtons().find(button => button.children[0] === 'Terminal 1')
+  assert.ok(firstTab)
+  firstTab.props.onClick()
+  await flush()
+  const after = barController(env).snapshot()
+  const active = after.tabs.find(tab => tab.active)
+  const other = after.tabs.find(tab => tab.split)
+  assert.equal(active.id, partner.id)
+  assert.notEqual(other.id, active.id)
+  assert.equal(floatRegistry.get(active.id).element.style.visibility, '')
+  assert.equal(floatRegistry.get(other.id).element.style.visibility, '')
+  assert.ok(
+    parseFloat(floatRegistry.get(active.id).element.style.left) <
+      parseFloat(floatRegistry.get(other.id).element.style.left),
+    'the clicked tab now occupies the left pane',
+  )
+})
+
+test('tabs: closing the active split terminal promotes its partner', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  const firstId = env.tabs[0].id
+  mountBar(env)
+  await barButton('New terminal').props.onClick()
+  await flush()
+  await barButton('Split terminal').props.onClick()
+  await flush()
+  const close = closeTabButtons(env)
+  assert.equal(close.length, 2)
+  close[1].props.onClick()
+  await flush()
+  assert.equal(env.tabs.length, 1)
+  const snapshot = barController(env).snapshot()
+  assert.equal(snapshot.tabs.length, 1)
+  assert.equal(snapshot.tabs[0].id, firstId)
+  assert.equal(snapshot.tabs[0].active, true)
+  assert.equal(snapshot.tabs[0].split, false)
+  assert.equal(floatRegistry.get(firstId).element.style.visibility, '')
+  assert.equal(parseFloat(floatRegistry.get(firstId).element.style.width), 1200)
+})
+
+test('tabs: closing the last terminal hides the panel and the next toggle starts over', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await env.run()
+  mountBar(env)
+  closeTabButtons(env)[0].props.onClick()
+  await flush()
+  assert.equal(env.tabs.length, 0)
+  assert.equal(barController(env).snapshot(), undefined)
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, false)
+  await env.run()
+  await flush()
+  assert.equal(env.tabs.length, 1)
+  assert.equal(barController(env).snapshot().tabs.length, 1)
+})
+
+test('reload: saved tabs and split state restore onto their floating panes', () => {
+  const env = buildEnv({
+    tabs: [
+      { id: 't1', kind: 'terminal' },
+      { id: 't2', kind: 'terminal' },
+    ],
+    panels: { s1: { tabs: ['t1', 't2'], activeId: 't2', splitId: 't1', open: true } },
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  floatRegistry.set('t2', { paneId: 'float-t2', rect, element: makeFloatElement('float-t2', rect) })
+  for (const frame of env.frames.splice(0)) frame()
+  const snapshot = barController(env).snapshot()
+  assert.ok(snapshot)
+  assert.equal(snapshot.tabs.length, 2)
+  const left = floatRegistry.get('t2').element
+  const right = floatRegistry.get('t1').element
+  assert.equal(left.style.visibility, '')
+  assert.equal(right.style.visibility, '')
+  assert.ok(parseFloat(left.style.left) < parseFloat(right.style.left))
+  assert.equal(left.header.style.display, 'none')
+  assert.equal(left.style.top, `${snapshot.bar.y + 36}px`)
+})
+
+test('reload: a saved closed panel keeps its managed terminals hidden', () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: false } },
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  for (const frame of env.frames.splice(0)) frame()
+  assert.equal(barController(env).snapshot(), undefined)
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
+})
+
+test('reload: the tab bar appears once the restored layout is available', async () => {
+  const env = buildEnv({
+    tabs: [],
+    marker: false,
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: true } },
+  })
+  mountBar(env)
+  assert.equal(pageTree, null)
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  env.tabs.push({ id: 't1', kind: 'terminal', contentId: 'c-t1' })
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  env.setMarker(true)
+  env.notifyOpenTabs()
+  for (const frame of env.frames.splice(0)) frame()
+  await flush()
+  assert.ok(barController(env).snapshot())
+  assert.equal(tabButtons().length, 1)
+  assert.equal(floatRegistry.get('t1').element.style.visibility, '')
+})
+
+test('floating-pane lookup stays inside the on-screen session', () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: false } },
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  const background = addBackgroundFloat('t1', 's0', rect)
+  for (const frame of env.frames.splice(0)) frame()
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
+  assert.notEqual(background.element.style.visibility, 'hidden', 'the background session pane is untouched')
+})
+
+test('a new floating tab is dressed only in its own session pane', async () => {
+  const env = buildEnv({ tabs: [], expanded: false })
+  const background = addBackgroundFloat('tab1', 's0', { x: 0, y: 0, width: 1200, height: 280 })
+  await env.run()
+  for (const frame of env.frames.splice(0)) frame()
+  const local = floatRegistry.get('tab1').element
+  assert.equal(local.header.style.display, 'none')
+  assert.equal(local.resize.style.display, 'none')
+  assert.notEqual(background.element.header.style.display, 'none')
+  assert.notEqual(background.element.resize.style.display, 'none')
+})
+
+test('a reloaded hidden terminal is shown before another terminal is chosen', async () => {
+  const env = buildEnv({
+    tabs: [
+      { id: 't1', kind: 'terminal' },
+      { id: 't2', kind: 'terminal' },
+    ],
+    activeId: 't2',
+    bindings: { t1: 'term-1', t2: 'term-2' },
+    concealed: { s1: 't1' },
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  floatRegistry.set('t1', { paneId: 'float-t1', rect, element: makeFloatElement('float-t1', rect) })
+  for (const frame of env.frames.splice(0)) frame()
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden')
+  await env.run()
+  assert.equal(floatRegistry.get('t1').element.style.visibility, '', 'the recorded hidden panel is shown')
+  assert.ok(!floatRegistry.has('t2'), 'the other active terminal stays docked')
+})
+
+test('dispose reveals every hidden terminal migrated from a session record', async () => {
+  const env = buildEnv({
+    tabs: [
+      { id: 't1', kind: 'terminal' },
+      { id: 't2', kind: 'terminal' },
+    ],
+    concealed: { s1: ['t1', 't2'] },
+  })
+  const rect = { x: 0, y: 0, width: 1200, height: 280 }
+  for (const id of ['t1', 't2']) {
+    floatRegistry.set(id, { paneId: `float-${id}`, rect, element: makeFloatElement(`float-${id}`, rect) })
+  }
+  for (const frame of env.frames.splice(0)) frame()
+  const elements = ['t1', 't2'].map(id => floatRegistry.get(id).element)
+  assert.ok(elements.every(element => element.style.visibility === 'hidden'))
+  env.dispose()
+  assert.ok(elements.every(element => element.style.visibility === ''))
+})
+
+test('toggle: a target invalidated during terminal discovery is not mutated', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
+  const list = env.remote.terminal.list
+  env.remote.terminal.list = async () => {
+    const result = await list()
+    env.sidebar.isTargetCurrent = () => false
+    return result
+  }
+  await env.run()
+  assert.ok(!floatRegistry.has('t1'))
+  assert.ok(!env.state.calls.some(call => call.startsWith('float:')))
+})
+
+test('toggle: a terminal created for a stale target is closed without opening a tab', async () => {
+  const env = buildEnv({ tabs: [] })
+  const create = env.remote.terminal.create
+  env.remote.terminal.create = async (...args) => {
+    const result = await create(...args)
+    env.sidebar.isTargetCurrent = () => false
+    return result
+  }
+  await env.run()
+  await flush()
+  assert.equal(env.tabs.length, 0, 'no tab is opened in the replacement session')
+  assert.equal(env.remoteCalls.create.length, 1)
+  assert.deepEqual(env.remoteCalls.close, [env.remoteCalls.create[0].id], 'the unused terminal is closed')
+  assert.equal(env.hostTerminals.length, 0)
+})
+
+test('dispose aborts an in-flight toggle before layout mutation', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
+  let release
+  const list = env.remote.terminal.list
+  env.remote.terminal.list = () =>
+    new Promise(resolve => {
+      release = () => {
+        resolve(list())
+      }
+    })
+  const running = env.run()
+  await flush()
+  assert.equal(typeof release, 'function', 'terminal discovery is pending')
+  env.dispose()
+  release()
+  await running
+  assert.ok(!floatRegistry.has('t1'), 'disposal prevents the stale continuation from floating')
+  assert.ok(!env.state.calls.some(call => call.startsWith('float:')))
+})
+
+test('dispose during a hide animation cancels the concealment', async () => {
+  const env = buildEnv({ tabs: [{ id: 't1', kind: 'terminal' }], bindings: { t1: 'term-1' } })
+  await env.run()
+  const element = floatRegistry.get('t1').element
+  animations.length = 0
+  let hideAnimation
+  element.animate = () => {
+    let rejectFinished
+    const animation = {
+      paneId: 'float-t1',
+      keyframes: [],
+      options: {},
+      cancelled: false,
+      finished: new Promise((_, reject) => {
+        rejectFinished = reject
+      }),
+      cancel() {
+        this.cancelled = true
+        rejectFinished(new Error('animation cancelled'))
+      },
+    }
+    animations.push(animation)
+    hideAnimation = animation
+    return animation
+  }
+  const hiding = env.run()
+  await flush()
+  assert.ok(hideAnimation, 'the hide animation started')
+  env.dispose()
+  await hiding
+  assert.equal(hideAnimation.cancelled, true)
+  assert.notEqual(element.style.visibility, 'hidden', 'the panel was not concealed after cleanup')
+  assert.equal(JSON.parse(storage.get('dsh.terminal-toggle.panels.v1')).s1.open, true)
 })
