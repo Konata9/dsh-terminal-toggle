@@ -7,6 +7,10 @@
 
 [English](README.md) · MIT · DSH `0.3.x`
 
+![DeepSeek Harness 新会话中打开的底部悬浮终端面板](docs/screenshots/terminal-window.png)
+
+_新会话中打开的终端面板（侧边栏已收起）。_
+
 ## 功能
 
 本插件新增三个独立命令：**切换终端**（`⌘/Ctrl+J`）在底部显示或隐藏悬浮终端面板，而不是
@@ -43,6 +47,14 @@ shell，与用 `⌘/Ctrl+J` 隐藏面板不同）。分屏按钮（或 **切换�
 标签和标签列表中的下一个终端左右并排；只有一个终端时会先新建第二个。分屏状态下点击标签
 会把它放到左侧当前位，点击当前分屏搭档会交换左右，再次点击分屏按钮则收回为一个窗格，
 搭档仍保留为标签。
+
+![带两个终端标签和命令输出的底部悬浮终端面板](docs/screenshots/terminal-panel.png)
+
+_细节：面板的标签栏，以及列出插件文件的终端。_
+
+![底部面板中左右并排的两个终端](docs/screenshots/terminal-split.png)
+
+_分屏视图：同一个底部面板里左右并排显示两个终端。_
 
 新建终端快捷键在面板关闭时也会打开面板：有保存的记录就追加到记录里，否则直接新建面板，
 不会接管已有终端。分屏快捷键在面板关闭时会打开面板并保持分屏开启（即使记录里已有分屏），
@@ -134,7 +146,8 @@ xterm 渲染器的懒加载与 shell 进程本身仍是 DSH 的成本，所以�
   不响应 resize 的程序可能要等 shell 重绘或手动滚动一下。为面板新建的终端按面板尺寸创建。
 - 预热会在当前会话保留一个隐藏 shell，占用一个终端名额；若在使用前刷新页面，由 DSH 的空闲回收处理。
 - 插件使用 DSH 客户端服务（`ctx.shortcuts`、`ctx.sidebarRight`、`ctx.webTerminals`、
-  terminal Remote）、`plugins.row.config` 与 `shell.overlay` 插槽，均为内部 API。
+  `ctx.locale`、`ctx.slots`、`ctx.timer`、terminal Remote）、`plugins.row.config` 与
+  `shell.overlay` 插槽，均为内部 API。
   `ctx.sidebarRight` 只用来复用 DSH 已有的终端浮窗机制；本插件不新增任何右侧栏功能。
   `engines.dsh` 锁定为 `^0.3.0-rc.2`；更新的 DSH 可能拒绝加载，需核对后放宽范围。
 - 底部面板的"原地隐藏"依赖 dockkit 浮窗的 DOM 标记（`[data-dockkit-float]` 与标签标题上的
@@ -159,13 +172,15 @@ npm run lint         # ESLint（flat config）
 npm run format:check # Prettier 检查
 npm run format       # 用 Prettier 重写
 npm run check        # lint + 格式检查 + 测试
+npm run setup        # 安装 Husky 钩子（npm install 后执行一次）
 ```
 
 格式由 Prettier（`.prettierrc.json`）负责，正确性规则由 ESLint
 （`eslint.config.js`，配合 `eslint-config-prettier`）负责；`.editorconfig`
 保持编辑器一致。
 
-`npm install` 会安装 Husky 钩子；`.husky/pre-commit` 通过 `lint-staged`
+包内不含安装脚本，安装时不会执行项目脚本，也不需要构建授权。`npm install` 后执行一次
+`npm run setup` 安装 Husky 钩子；`.husky/pre-commit` 通过 `lint-staged`
 只对本次暂存的文件执行格式化与自动修复。GitHub Actions
 （`.github/workflows/ci.yml`）在推送到 `main` 和每个 Pull Request 上，用
 Node 20 与 22 运行 `npm run check`。

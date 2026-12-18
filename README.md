@@ -9,6 +9,10 @@ and makes no changes to it.
 
 [中文](README.zh.md) · MIT · DSH `0.3.x`
 
+![DeepSeek Harness in a new session with the floating terminal panel open at the bottom](docs/screenshots/terminal-window.png)
+
+_The plugin's terminal panel open in a new DeepSeek Harness session (sidebar collapsed)._
+
 ## What it does
 
 This plugin adds three separate commands: **Toggle terminal** on `Cmd/Ctrl+J`
@@ -54,6 +58,14 @@ tab side by side; with only one terminal, it creates the second one first.
 While split, clicking a tab makes it the active left pane, clicking the split
 partner swaps the two panes, and clicking the split button again returns to one
 pane. The partner stays open as a tab.
+
+![The floating terminal panel with two tabs and terminal output](docs/screenshots/terminal-panel.png)
+
+_Detail: the panel's tab bar and a terminal showing the plugin's files._
+
+![Two terminals side by side in the bottom panel](docs/screenshots/terminal-split.png)
+
+_Split view: two terminal tabs shown side by side in the same panel._
 
 The new-terminal shortcut opens a closed panel too, appends to its saved record
 if one exists, and otherwise starts a fresh panel without adopting an existing
@@ -186,11 +198,12 @@ intercept these desktop defaults); bind allowed combinations there manually.
   session's terminal slots and is left to DSH's idle reclamation if the page is
   reloaded before it is used.
 - The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sidebarRight`,
-  `ctx.webTerminals`, the terminal Remote), the `plugins.row.config` slot, and
-  the `shell.overlay` slot, which are internal APIs. `ctx.sidebarRight` is used
-  only as DSH's existing floating-terminal host; this plugin adds no
-  right-sidebar feature. `engines.dsh` pins it to `^0.3.0-rc.2`; a newer DSH may
-  refuse it until the range is reviewed.
+  `ctx.webTerminals`, `ctx.locale`, `ctx.slots`, `ctx.timer`, the terminal
+  Remote), the `plugins.row.config` slot, and the `shell.overlay` slot, which
+  are internal APIs. `ctx.sidebarRight` is used only as DSH's existing
+  floating-terminal host; this plugin adds no right-sidebar feature.
+  `engines.dsh` pins it to `^0.3.0-rc.2`; a newer DSH may refuse it until the
+  range is reviewed.
 - Hiding the bottom panel in place relies on dockkit's floating-pane DOM markers
   (`[data-sidebar-right-session]`, `[data-dockkit-float]`, and the tab title's
   `[data-sidebar-right-tab]`) and on inline styles written to that pane; the tab
@@ -216,14 +229,17 @@ npm run lint         # ESLint (flat config)
 npm run format:check # Prettier check
 npm run format       # rewrite with Prettier
 npm run check        # lint + format check + tests
+npm run setup        # install the Husky hooks (once, after npm install)
 ```
 
 Prettier (`.prettierrc.json`) owns formatting and ESLint (`eslint.config.js`,
 with `eslint-config-prettier`) owns correctness rules; `.editorconfig` keeps
 editors consistent.
 
-`npm install` installs the Husky hooks. `.husky/pre-commit` runs `lint-staged`,
-so a commit formats and fixes only the files it stages. GitHub Actions
+The package ships no install script, so installing it runs none of the
+project's scripts and needs no build authorization. Run `npm run setup` once
+after `npm install` to install the Husky hooks; `.husky/pre-commit` runs
+`lint-staged`, so a commit formats and fixes only the files it stages. GitHub Actions
 (`.github/workflows/ci.yml`) runs `npm run check` on Node 20 and 22 for every
 push to `main` and every pull request.
 

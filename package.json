@@ -38,7 +38,8 @@
     "icon.svg",
     "README.md",
     "README.zh.md",
-    "LICENSE"
+    "LICENSE",
+    "docs/screenshots/*.png"
   ],
   "scripts": {
     "test": "node --test",
@@ -47,7 +48,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run lint && npm run format:check && npm test",
-    "prepare": "husky || true"
+    "setup": "husky || true"
   },
   "dsh": {
     "bundle": {
