@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
     const PANEL_HEIGHT_RATIO = 0.35
     const PANEL_BOTTOM_MARGIN = 60
     const PANEL_MIN_HEIGHT = 160
+    /** How long a Session's terminal check may run before the panel shows anyway. */
+    const VERIFY_TIMEOUT_MS = 2000
     const dictionaries = {
       en: {
         command: 'Toggle terminal',
@@ -525,21 +527,40 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Terminal ids of this Session that still have a running process. A shell
-     * that exited leaves its tab open, so an exited terminal is not something to
-     * toggle back to. An unreadable list stays unknown rather than declaring
-     * every tab dead.
+     * Every terminal the Host still retains for this Session, in any state. An
+     * unreadable list stays unknown rather than declaring every tab dead.
      */
-    async function runningTerminalIds(ctx, sessionId) {
+    async function hostTerminals(ctx, sessionId) {
       try {
         const remote = ctx.remote && ctx.remote.terminal
         if (!remote || typeof remote.list !== 'function') return undefined
         const result = await remote.list(sessionId)
         if (!result || result.ok !== true || !Array.isArray(result.value)) return undefined
-        return new Set(result.value.filter(info => info && info.state === 'running').map(info => info.id))
+        return result.value.filter(info => info && typeof info.id === 'string')
       } catch (_listUnavailable) {
         return undefined
       }
+    }
+
+    /**
+     * Terminal ids of this Session that still have a running process. A shell
+     * that exited leaves its tab open, so an exited terminal is not something to
+     * toggle back to.
+     */
+    async function runningTerminalIds(ctx, sessionId) {
+      const list = await hostTerminals(ctx, sessionId)
+      if (list === undefined) return undefined
+      return new Set(list.filter(info => info.state === 'running').map(info => info.id))
+    }
+
+    /**
+     * Terminal ids the Host still knows at all, exited ones included. An id that
+     * is missing from this list is what DSH renders as "this terminal no longer
+     * exists"; an exited one it still renders itself.
+     */
+    async function listedTerminalIds(ctx, sessionId) {
+      const list = await hostTerminals(ctx, sessionId)
+      return list === undefined ? undefined : new Set(list.map(info => info.id))
     }
 
     /** The terminal a tab is bound to in this window, when the binding is known. */
@@ -768,6 +789,10 @@ window.__ModuleLoader__.load({
       const busy = new Set()
       const closing = new Set()
       const pendingFloat = new Map()
+      /** Sessions whose saved tabs have been checked against the Host. */
+      const verified = new Set()
+      /** The check in flight per Session, awaited before a command mutates. */
+      const verifying = new Map()
       let disposed = false
       let observer
       let offMounted
@@ -910,6 +935,99 @@ window.__ModuleLoader__.load({
       function reconcilePanel(sessionId, state) {
         const { all, terminals } = recordsOf(sessionId)
         return reconcile(state, terminals, layoutReady(sessionId, all))
+      }
+
+      /**
+       * Close the managed tabs whose Host terminal no longer exists and repair
+       * the record. DSH restores the sidebar layout and the terminal bindings
+       * from localStorage, but the Host keeps terminals only for its own
+       * lifetime, so a restored tab can point at a process that is gone; DSH
+       * then renders "this terminal no longer exists" and refuses to replace it.
+       * A tab with no known binding, and a list this window cannot read, are
+       * left alone: an unknown state must never strand a live terminal.
+       * Marks the Session verified once the Host list has been read.
+       * @returns true when the Host list was read; false when the Session or
+       * its layout was not ready, so a later attempt can still check it.
+       */
+      async function pruneMissingTabs(sessionId) {
+        if (!stillSession(sessionId)) return false
+        const { all, terminals } = recordsOf(sessionId)
+        if (!layoutReady(sessionId, all)) return false
+        const listed = await listedTerminalIds(context.ctx, sessionId)
+        if (!stillSession(sessionId)) return false
+        verified.add(sessionId)
+        if (listed === undefined) return true
+        const state = states.get(sessionId)
+        if (state === undefined) return true
+        let changed = false
+        for (const tabId of [...state.tabs]) {
+          const tab = terminals.get(tabId)
+          if (tab === undefined) continue
+          const bound = boundTerminalId(context.ctx, sessionId, tab)
+          if (bound === undefined || listed.has(bound)) continue
+          try {
+            sidebar.close(tabId)
+          } catch (_closeFailed) {
+            continue
+          }
+          state.tabs = state.tabs.filter(id => id !== tabId)
+          changed = true
+        }
+        if (!changed) return true
+        const view = resolvePanelView(state.tabs, state.activeId, state.splitId)
+        state.activeId = view.activeId
+        state.splitId = view.splitId
+        // Nothing survived: the panel stays closed until the next command
+        // creates a terminal, so a restart never starts a shell on its own.
+        if (state.tabs.length === 0) state.open = false
+        save()
+        notify()
+        return true
+      }
+
+      /**
+       * Check the on-screen Session's saved tabs against the Host once, before
+       * the panel may show anything. A layout that is not restored yet is left
+       * for the next sync; a list that never answers releases the panel instead
+       * of hiding it forever.
+       */
+      function verify(sessionId) {
+        if (disposed || (signal && signal.aborted)) return
+        if (verified.has(sessionId) || verifying.has(sessionId)) return
+        if (busy.has(sessionId) || closing.has(sessionId) || currentSession() !== sessionId) return
+        let timer
+        const run = (async () => {
+          let timedOut = false
+          const checked = await Promise.race([
+            pruneMissingTabs(sessionId),
+            new Promise(resolve => {
+              timer = setTimeout(() => {
+                timedOut = true
+                resolve(false)
+              }, VERIFY_TIMEOUT_MS)
+            }),
+          ])
+          if (disposed || (signal && signal.aborted) || currentSession() !== sessionId) return
+          if (checked !== true && !timedOut) return
+          verified.add(sessionId)
+          sync()
+        })().catch(error => {
+          console.error('[terminal-toggle] terminal verification failed', error)
+        })
+        verifying.set(sessionId, run)
+        void run.finally(() => {
+          if (timer !== undefined) clearTimeout(timer)
+          if (verifying.get(sessionId) === run) verifying.delete(sessionId)
+        })
+      }
+
+      /** Keep restored panes out of sight until the Host has answered. */
+      function concealManaged(sessionId, state, terminals) {
+        for (const tabId of state.tabs) {
+          if (!terminals.has(tabId)) continue
+          const floated = floatPaneOf(sessionId, tabId)
+          if (floated) panel.setHidden(floated, true)
+        }
       }
 
       function save() {
@@ -1109,6 +1227,8 @@ window.__ModuleLoader__.load({
           }
           if (state !== undefined) states.set(sessionId, state)
         }
+        await pruneMissingTabs(sessionId)
+        if (!stillCurrent(sessionId, target)) return
         if (state !== undefined) reconcilePanel(sessionId, state)
         if (state === undefined || state.tabs.length === 0) {
           const tab = await createFloatedTerminal(context, {
@@ -1163,6 +1283,7 @@ window.__ModuleLoader__.load({
       function toggle(sessionId, target) {
         if (!stillCurrent(sessionId, target)) return Promise.resolve()
         return runExclusive(sessionId, 'toggle', async () => {
+          await verifying.get(sessionId)
           sync()
           if (!stillCurrent(sessionId, target)) return
           const state = states.get(sessionId)
@@ -1196,6 +1317,9 @@ window.__ModuleLoader__.load({
       function newTerminal(sessionId, target) {
         if (!stillCurrent(sessionId, target)) return Promise.resolve()
         return runExclusive(sessionId, 'new terminal', async () => {
+          await verifying.get(sessionId)
+          await pruneMissingTabs(sessionId)
+          if (!stillCurrent(sessionId, target)) return
           let state = states.get(sessionId)
           if (state !== undefined && !state.open) reconcilePanel(sessionId, state)
           state = await addPanelTab(sessionId, target, state)
@@ -1245,6 +1369,8 @@ window.__ModuleLoader__.load({
       function toggleSplit(sessionId, target) {
         if (!stillCurrent(sessionId, target)) return Promise.resolve()
         return runExclusive(sessionId, 'split', async () => {
+          await verifying.get(sessionId)
+          if (states.get(sessionId)?.open) await pruneMissingTabs(sessionId)
           let state = states.get(sessionId)
           if (state === undefined || !state.open) {
             state = await preparePanelOpen(sessionId, target, state)
@@ -1328,6 +1454,7 @@ window.__ModuleLoader__.load({
         if (id === undefined) return undefined
         const state = states.get(id)
         if (state === undefined || !state.open || state.tabs.length === 0) return undefined
+        if (!verified.has(id)) return undefined
         const { all, terminals } = recordsOf(id)
         const tabs = liveTabsOf(state, terminals)
         if (!layoutReady(id, all)) return undefined
@@ -1362,6 +1489,15 @@ window.__ModuleLoader__.load({
           return
         }
         const { all, terminals } = recordsOf(sessionId)
+        if (!verified.has(sessionId)) {
+          // DSH restores the layout before the Host answers, so a pane can
+          // already show a terminal that no longer exists: keep it out of
+          // sight until the check has run.
+          concealManaged(sessionId, state, terminals)
+          verify(sessionId)
+          if (sessionChanged) notify()
+          return
+        }
         const ready = layoutReady(sessionId, all)
         const changed = reconcile(state, terminals, ready)
         if (changed) save()

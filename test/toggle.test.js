@@ -231,8 +231,11 @@ function buildEnv(opts = {}) {
   const bindCalls = []
   const bindings = new Map()
   const exitedIds = new Set(opts.exited || [])
+  const goneIds = new Set(opts.gone || [])
   for (const [tabId, terminalId] of Object.entries(opts.bindings || {})) {
     bindings.set(`c-${tabId}`, terminalId)
+    // A restarted Host keeps no process: the binding survives, the terminal does not.
+    if (goneIds.has(terminalId)) continue
     hostTerminals.push({
       id: terminalId,
       title: 'zsh',
@@ -1473,7 +1476,7 @@ test('tabs: closing the last terminal hides the panel and the next toggle starts
   assert.equal(barController(env).snapshot().tabs.length, 1)
 })
 
-test('reload: saved tabs and split state restore onto their floating panes', () => {
+test('reload: saved tabs and split state restore onto their floating panes', async () => {
   const env = buildEnv({
     tabs: [
       { id: 't1', kind: 'terminal' },
@@ -1483,7 +1486,7 @@ test('reload: saved tabs and split state restore onto their floating panes', () 
   })
   floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
   floatRegistry.set('t2', { paneId: 'float-t2', element: makeFloatElement('float-t2') })
-  for (const frame of env.frames.splice(0)) frame()
+  await settle(env)
   const snapshot = barController(env).snapshot()
   assert.ok(snapshot)
   assert.equal(snapshot.tabs.length, 2)
@@ -1635,4 +1638,122 @@ test('dispose during a hide animation cancels the concealment', async () => {
   assert.equal(hideAnimation.cancelled, true)
   assert.notEqual(element.style.visibility, 'hidden', 'the panel was not concealed after cleanup')
   assert.equal(savedPanel().open, true)
+})
+
+/**
+ * A window restored after a DSH restart: the sidebar layout and the terminal
+ * bindings survive in localStorage, the Host's terminals do not.
+ */
+function restartEnv(over = {}) {
+  const env = buildEnv({
+    tabs: [
+      { id: 't1', kind: 'terminal' },
+      { id: 't2', kind: 'terminal' },
+    ],
+    bindings: { t1: 'term-gone-1', t2: 'term-gone-2' },
+    gone: ['term-gone-1', 'term-gone-2'],
+    panels: { s1: { tabs: ['t1', 't2'], activeId: 't1', splitId: 't2', open: true } },
+    ...over,
+  })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
+  floatRegistry.set('t2', { paneId: 'float-t2', element: makeFloatElement('float-t2') })
+  return env
+}
+
+/** Let the startup terminal check settle and run every frame it scheduled. */
+async function settle(env) {
+  await flush()
+  await flush()
+  for (const frame of env.frames.splice(0)) frame()
+  await flush()
+}
+
+test('restart: saved tabs whose terminals are gone are closed and the panel stays closed', async () => {
+  const env = restartEnv()
+  await settle(env)
+  assert.deepEqual(env.tabs, [], 'both dead tabs are closed')
+  assert.ok(env.state.calls.includes('close:t1'))
+  assert.ok(env.state.calls.includes('close:t2'))
+  assert.equal(env.remoteCalls.create.length, 0, 'no shell is started on its own')
+  assert.equal(barController(env).snapshot(), undefined, 'the panel does not show')
+  assert.equal(savedPanel().tabs.length, 0)
+  assert.equal(savedPanel().open, false)
+})
+
+test('restart: the next toggle creates exactly one fresh terminal', async () => {
+  const env = restartEnv()
+  await settle(env)
+  await env.run()
+  assert.equal(env.remoteCalls.create.length, 1, 'one new terminal is created')
+  assert.equal(env.tabs.length, 1)
+  assert.ok(floatRegistry.has(env.tabs[0].id), 'the new terminal is floated')
+  assert.equal(barController(env).snapshot().tabs.length, 1)
+})
+
+test('restart: an unreadable terminal list keeps every saved tab', async () => {
+  const env = restartEnv({ listFails: true })
+  await settle(env)
+  assert.equal(env.tabs.length, 2, 'an unknown state never closes a tab')
+  assert.equal(savedPanel().open, true)
+  assert.equal(barController(env).snapshot().tabs.length, 2)
+})
+
+test('restart: a tab with no known binding is kept', async () => {
+  const env = restartEnv({ bindings: { t1: 'term-gone-1' }, gone: ['term-gone-1'] })
+  await settle(env)
+  assert.deepEqual(
+    env.tabs.map(tab => tab.id),
+    ['t2'],
+    'only the tab bound to a missing terminal is closed',
+  )
+})
+
+test('restart: a surviving tab stays and only its dead partner is closed', async () => {
+  const env = restartEnv({ bindings: { t1: 'term-gone-1', t2: 'term-live' }, gone: ['term-gone-1'] })
+  await settle(env)
+  assert.deepEqual(
+    env.tabs.map(tab => tab.id),
+    ['t2'],
+  )
+  assert.equal(savedPanel().open, true, 'a panel with a live terminal stays open')
+  assert.equal(barController(env).snapshot().tabs.length, 1)
+})
+
+test('restart: a dead floating tab without a saved record is closed before a new terminal opens', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    bindings: { t1: 'term-gone' },
+    gone: ['term-gone'],
+  })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
+  await env.run()
+  assert.ok(!env.tabs.some(tab => tab.id === 't1'), 'the adopted dead tab is closed')
+  assert.equal(env.remoteCalls.create.length, 1, 'one fresh terminal is created')
+  assert.equal(env.tabs.length, 1)
+})
+
+test('restart: restored panes stay hidden until the Host list is read', async () => {
+  const env = restartEnv({
+    bindings: { t1: 'term-live-1', t2: 'term-live-2' },
+    gone: [],
+  })
+  for (const frame of env.frames.splice(0)) frame()
+  assert.equal(floatRegistry.get('t1').element.style.visibility, 'hidden', 'nothing is shown before the check')
+  assert.equal(barController(env).snapshot(), undefined)
+  await settle(env)
+  assert.equal(floatRegistry.get('t1').element.style.visibility, '')
+  assert.equal(barController(env).snapshot().tabs.length, 2)
+})
+
+test('restart: tabs restored after the first check are still pruned', async () => {
+  const env = restartEnv({ tabs: [], marker: false })
+  await settle(env)
+  assert.equal(env.tabs.length, 0, 'the layout has not been restored yet')
+  assert.equal(savedPanel().open, true, 'nothing is pruned while the layout is unknown')
+  env.tabs.push({ id: 't1', kind: 'terminal', contentId: 'c-t1' }, { id: 't2', kind: 'terminal', contentId: 'c-t2' })
+  env.setMarker(true)
+  env.notifyOpenTabs()
+  await settle(env)
+  assert.deepEqual(env.tabs, [], 'the late tabs are closed once the layout is ready')
+  assert.equal(savedPanel().open, false)
 })
