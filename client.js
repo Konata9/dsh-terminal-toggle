@@ -25,6 +25,9 @@ window.__ModuleLoader__.load({
     const ANIMATION_TIMEOUT_MS = 260
     const PANEL_BAR_HEIGHT = 36
     const PANEL_SPLIT_GAP = 4
+    /** Compact, squared terminal chrome built from DSH's small radius steps. */
+    const SURFACE_RADIUS = 'var(--dsw-radius-sm)'
+    const CONTROL_RADIUS = 'var(--dsw-radius-xs)'
     const DEFAULT_WIDTH = 1280
     const DEFAULT_HEIGHT = 800
     const DEFAULT_FONT_SIZE = 13
@@ -68,6 +71,8 @@ window.__ModuleLoader__.load({
         closeTerminalTab: 'Close terminal',
         newTerminalTab: 'New terminal tab',
         toggleTerminalSplit: 'Toggle terminal split',
+        renameTerminal: 'Rename terminal',
+        renameTerminalHint: 'Double-click or press F2 to rename',
       },
       zh: {
         command: '切换终端',
@@ -96,6 +101,8 @@ window.__ModuleLoader__.load({
         closeTerminalTab: '关闭终端',
         newTerminalTab: '新建终端标签',
         toggleTerminalSplit: '切换终端分屏',
+        renameTerminal: '重命名终端',
+        renameTerminalHint: '双击或按 F2 重命名',
       },
     }
 
@@ -237,6 +244,81 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    /** Path segments for either POSIX or Windows terminal directories. */
+    function pathSegments(value) {
+      if (typeof value !== 'string') return []
+      const trimmed = value.replace(/[\\/]+$/, '')
+      if (trimmed === '') return value.startsWith('/') || value.startsWith('\\') ? ['/'] : []
+      return trimmed.split(/[\\/]+/).filter(Boolean)
+    }
+
+    /** A single-line, trimmed terminal name or directory segment. */
+    function cleanLabel(value) {
+      return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
+    }
+
+    /**
+     * A Host title that differs from the shell's default name is an explicit
+     * terminal name. DSH has no separate title-source flag, so equality with
+     * the shell name is the available way to tell the two apart.
+     */
+    function explicitTerminalTitle(info) {
+      const title = cleanLabel(info.title)
+      if (title === '') return ''
+      const shell = info.shell && typeof info.shell === 'object' ? info.shell : {}
+      const defaults = [cleanLabel(shell.name), cleanLabel(pathSegments(shell.path).at(-1))].filter(Boolean)
+      return defaults.length === 0 || !defaults.includes(title) ? title : ''
+    }
+
+    /**
+     * Names for a tab strip. Explicit names win. Otherwise use the directory
+     * leaf, extending duplicate leaves to the shortest distinguishing parent
+     * suffix and, only for identical directories, a compact ordinal suffix.
+     * DSH's terminal records are launch-time metadata, so no live shell state
+     * is inferred here.
+     */
+    function terminalTabLabels(entries) {
+      const described = entries.map(entry => {
+        const info = entry.info
+        if (!info) return { id: entry.id, label: '', hint: '', automatic: false, parts: [] }
+        const explicit = explicitTerminalTitle(info)
+        if (explicit !== '') return { id: entry.id, label: explicit, hint: explicit, automatic: false, parts: [] }
+        const parts = pathSegments(info.cwd)
+        const shellName = cleanLabel(info.shell && info.shell.name)
+        const label = parts.length > 0 ? parts.at(-1) : shellName
+        const hint = cleanLabel(info.cwd) || cleanLabel(info.title) || label
+        return { id: entry.id, label, hint, automatic: label !== '', parts }
+      })
+      const groups = new Map()
+      for (const entry of described) {
+        if (!entry.automatic || entry.label === '') continue
+        const group = groups.get(entry.label)
+        if (group) group.push(entry)
+        else groups.set(entry.label, [entry])
+      }
+      for (const [base, group] of groups) {
+        if (group.length < 2) continue
+        const maxDepth = Math.max(...group.map(entry => entry.parts.length))
+        let resolved = false
+        for (let depth = 2; depth <= maxDepth; depth += 1) {
+          const candidates = group.map(entry =>
+            entry.parts.length > 0 ? entry.parts.slice(-depth).join('/') : entry.label,
+          )
+          if (new Set(candidates).size !== group.length) continue
+          group.forEach((entry, index) => {
+            entry.label = candidates[index]
+          })
+          resolved = true
+          break
+        }
+        if (resolved) continue
+        group.forEach((entry, index) => {
+          if (index > 0) entry.label = `${base} · ${index + 1}`
+        })
+      }
+      return new Map(described.map(entry => [entry.id, { label: entry.label, hint: entry.hint }]))
+    }
+
     /**
      * Conservative terminal grid for a destination rectangle. The cell estimates
      * deliberately overstate the emulator's metrics so the created grid never
@@ -374,6 +456,13 @@ window.__ModuleLoader__.load({
      * untouched; the panel is not focusable, clickable, or exposed to assistive
      * technology while hidden.
      */
+    const PANE_RADIUS_PROPERTIES = [
+      'borderTopLeftRadius',
+      'borderTopRightRadius',
+      'borderBottomRightRadius',
+      'borderBottomLeftRadius',
+    ]
+    const paneNativeRadii = new WeakMap()
     const panel = {
       /** Conceal a pane in place, or put it back. */
       setHidden(element, hidden) {
@@ -405,16 +494,24 @@ window.__ModuleLoader__.load({
        * for React to update them and lets disposal restore the ordinary
        * floating pane.
        */
-      setChrome(element, visible) {
+      setChrome(element, native, corners) {
         try {
           if (typeof element.querySelector !== 'function') return
-          const display = visible ? '' : 'none'
+          if (!paneNativeRadii.has(element)) {
+            paneNativeRadii.set(
+              element,
+              PANE_RADIUS_PROPERTIES.map(property => element.style[property] || ''),
+            )
+          }
+          const display = native ? '' : 'none'
           for (const selector of ['header', '[data-dockkit-float-resize]']) {
             const node = element.querySelector(selector)
             if (node) node.style.display = display
           }
-          element.style.borderTopLeftRadius = visible ? '' : '0'
-          element.style.borderTopRightRadius = visible ? '' : '0'
+          const radii = native ? paneNativeRadii.get(element) : corners || ['0', '0', '0', '0']
+          PANE_RADIUS_PROPERTIES.forEach((property, index) => {
+            element.style[property] = radii[index]
+          })
         } catch (_chromeFailed) {
           /* the native chrome stays as it is */
         }
@@ -806,6 +903,9 @@ window.__ModuleLoader__.load({
       let lastBarGeometry
       let barElement
       let pendingBarReveal
+      let offTerminalInfo
+      let infoSession
+      let terminalInfos = new Map()
 
       function currentSession() {
         const mounted = sidebar.mounted
@@ -817,6 +917,57 @@ window.__ModuleLoader__.load({
       function stillSession(sessionId) {
         if (disposed || (signal && signal.aborted)) return false
         return currentSession() === sessionId
+      }
+
+      /** Stop following the terminal names of a Session that left the screen. */
+      function stopTerminalInfo() {
+        if (offTerminalInfo) offTerminalInfo()
+        offTerminalInfo = undefined
+        infoSession = undefined
+        terminalInfos = new Map()
+      }
+
+      /**
+       * Follow DSH's shared terminal roster for the open panel. It delivers
+       * title and cwd changes, including native double-click renames, without
+       * opening a second Host stream or polling the terminal list.
+       */
+      function watchTerminalInfo(sessionId) {
+        if (infoSession === sessionId) return
+        stopTerminalInfo()
+        infoSession = sessionId
+        const terminals = context.ctx && context.ctx.webTerminals
+        if (!terminals || typeof terminals.watch !== 'function') return
+        try {
+          const off = terminals.watch(sessionId, list => {
+            if (disposed || infoSession !== sessionId) return
+            const next = new Map()
+            for (const info of Array.isArray(list) ? list : []) {
+              if (info && typeof info.id === 'string') next.set(info.id, info)
+            }
+            let changed = next.size !== terminalInfos.size
+            if (!changed) {
+              for (const [id, info] of next) {
+                const previous = terminalInfos.get(id)
+                if (
+                  !previous ||
+                  previous.title !== info.title ||
+                  previous.cwd !== info.cwd ||
+                  previous.shell?.name !== info.shell?.name ||
+                  previous.shell?.path !== info.shell?.path
+                ) {
+                  changed = true
+                  break
+                }
+              }
+            }
+            terminalInfos = next
+            if (changed) notify()
+          })
+          if (typeof off === 'function') offTerminalInfo = off
+        } catch (_terminalInfoUnavailable) {
+          /* labels fall back to the localized terminal name */
+        }
       }
 
       /**
@@ -1110,6 +1261,15 @@ window.__ModuleLoader__.load({
           for (const tabId of [...pending]) if (!state.tabs.includes(tabId)) pending.delete(tabId)
         }
         const visible = new Map(paneLayouts(layout.content, visibleIds(state)).map(entry => [entry.tabId, entry.rect]))
+        const visibleOrder = [...visible.keys()]
+        const paneCorners = tabId => {
+          if (!visible.has(tabId)) return ['0', '0', '0', '0']
+          if (visibleOrder.length === 1) return ['0', '0', SURFACE_RADIUS, SURFACE_RADIUS]
+          const index = visibleOrder.indexOf(tabId)
+          if (index === 0) return ['0', '0', '0', SURFACE_RADIUS]
+          if (index === visibleOrder.length - 1) return ['0', '0', SURFACE_RADIUS, '0']
+          return ['0', '0', '0', '0']
+        }
         for (const tabId of state.tabs) {
           if (!terminals.has(tabId)) continue
           const floated = floatPaneOf(sessionId, tabId)
@@ -1118,7 +1278,7 @@ window.__ModuleLoader__.load({
             continue
           }
           pendingFloat.get(sessionId)?.delete(tabId)
-          panel.setChrome(floated, false)
+          panel.setChrome(floated, false, paneCorners(tabId))
           if (visible.has(tabId)) {
             panel.setHidden(floated, false)
             panel.place(floated, visible.get(tabId))
@@ -1460,14 +1620,54 @@ window.__ModuleLoader__.load({
         if (!layoutReady(id, all)) return undefined
         if (tabs.length === 0) return undefined
         const view = resolvePanelView(tabs, state.activeId, state.splitId)
+        const entries = tabs.map(tabId => {
+          const tab = terminals.get(tabId)
+          const terminalId = boundTerminalId(context.ctx, id, tab)
+          return { id: tabId, terminalId, info: terminalId === undefined ? undefined : terminalInfos.get(terminalId) }
+        })
+        const labels = terminalTabLabels(entries)
         return {
           sessionId: id,
           bar: panelGeometry().bar,
-          tabs: tabs.map(tabId => ({
-            id: tabId,
-            active: tabId === view.activeId,
-            split: tabId === view.splitId,
-          })),
+          tabs: tabs.map((tabId, index) => {
+            const label = labels.get(tabId) || { label: '', hint: '' }
+            return {
+              id: tabId,
+              active: tabId === view.activeId,
+              split: tabId === view.splitId,
+              label: label.label,
+              hint: label.hint,
+              canRename: entries[index].terminalId !== undefined,
+            }
+          }),
+        }
+      }
+
+      /** Rename the Host terminal bound to a panel tab, shared with native DSH views. */
+      async function renameTab(sessionId, tabId, title) {
+        if (disposed || (signal && signal.aborted) || !stillCurrent(sessionId)) return false
+        const next = cleanLabel(title)
+        if (next === '' || next.length > 120) return false
+        const state = states.get(sessionId)
+        if (state === undefined || !state.tabs.includes(tabId)) return false
+        const tab = recordsOf(sessionId).terminals.get(tabId)
+        const terminalId = tab && boundTerminalId(context.ctx, sessionId, tab)
+        if (terminalId === undefined) return false
+        const remote = context.ctx.remote && context.ctx.remote.terminal
+        if (!remote || typeof remote.rename !== 'function') return false
+        try {
+          const result = await remote.rename(sessionId, terminalId, next)
+          if (result && result.ok === false) return false
+          if (!stillSession(sessionId)) return true
+          const current = terminalInfos.get(terminalId)
+          if (current) {
+            terminalInfos = new Map(terminalInfos)
+            terminalInfos.set(terminalId, { ...current, title: next })
+            notify()
+          }
+          return true
+        } catch (_renameFailed) {
+          return false
         }
       }
 
@@ -1478,6 +1678,7 @@ window.__ModuleLoader__.load({
         if (sessionChanged) {
           lastSession = sessionId
           pendingFloat.clear()
+          stopTerminalInfo()
         }
         if (sessionId === undefined || closing.has(sessionId)) {
           if (sessionChanged) notify()
@@ -1508,6 +1709,8 @@ window.__ModuleLoader__.load({
         const barVisible = state.open && state.tabs.length > 0 && ready
         const visibilityChanged = barVisible !== lastBarVisible
         lastBarVisible = barVisible
+        if (barVisible) watchTerminalInfo(sessionId)
+        else stopTerminalInfo()
         if (changed || sessionChanged || visibilityChanged || geometryChanged) {
           notify()
         }
@@ -1574,13 +1777,26 @@ window.__ModuleLoader__.load({
           if (offLocale) offLocale()
           if (offResize) offResize()
           if (observer) observer.disconnect()
+          stopTerminalInfo()
           barElement = undefined
           pendingBarReveal = undefined
           restore()
         }
       }
 
-      return { subscribe, snapshot, toggle, newTerminal, toggleSplit, selectTab, closeTab, notify, watch, attachBar }
+      return {
+        subscribe,
+        snapshot,
+        toggle,
+        newTerminal,
+        toggleSplit,
+        selectTab,
+        closeTab,
+        renameTab,
+        notify,
+        watch,
+        attachBar,
+      }
     }
 
     /**
@@ -1688,7 +1904,7 @@ window.__ModuleLoader__.load({
         padding: '0 6px',
         boxSizing: 'border-box',
         background: 'var(--dsw-alias-bg-layer-2)',
-        borderRadius: 'var(--dsw-radius-panel) var(--dsw-radius-panel) 0 0',
+        borderRadius: `${SURFACE_RADIUS} ${SURFACE_RADIUS} 0 0`,
         boxShadow: 'var(--dsw-elevation-prominent)',
         color: 'var(--dsw-alias-label-primary)',
         pointerEvents: 'auto',
@@ -1712,7 +1928,7 @@ window.__ModuleLoader__.load({
         minWidth: 0,
         maxWidth: '180px',
         height: '28px',
-        borderRadius: 'var(--dsw-radius-sm)',
+        borderRadius: CONTROL_RADIUS,
         color: 'var(--dsw-alias-label-secondary)',
       },
       tabActive: {
@@ -1739,6 +1955,22 @@ window.__ModuleLoader__.load({
         whiteSpace: 'nowrap',
         cursor: 'pointer',
       },
+      tabEditor: {
+        boxSizing: 'border-box',
+        width: '150px',
+        maxWidth: '150px',
+        height: '24px',
+        padding: '0 4px',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: CONTROL_RADIUS,
+        outline: '2px solid var(--dsw-alias-brand-primary)',
+        outlineOffset: '-1px',
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'inherit',
+        font: 'inherit',
+        fontSize: '12px',
+        lineHeight: '22px',
+      },
       tabClose: {
         flex: 'none',
         width: '22px',
@@ -1759,7 +1991,7 @@ window.__ModuleLoader__.load({
         height: '28px',
         padding: 0,
         border: 'none',
-        borderRadius: 'var(--dsw-radius-sm)',
+        borderRadius: CONTROL_RADIUS,
         background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)',
         font: 'inherit',
@@ -1778,6 +2010,13 @@ window.__ModuleLoader__.load({
       const controller = props.controller
       const translate = props.translate
       const [, setVersion] = React.useState(0)
+      const [editingId, setEditingId] = React.useState(undefined)
+      const [draft, setDraft] = React.useState('')
+      const cancelEdit = React.useRef(false)
+      const restoreFocus = React.useRef(undefined)
+      const inputRef = React.useRef(null)
+      const labelRefs = React.useRef(new Map())
+      const editingSession = React.useRef(undefined)
       React.useEffect(
         function () {
           return controller.subscribe(function () {
@@ -1786,11 +2025,62 @@ window.__ModuleLoader__.load({
         },
         [controller],
       )
+      React.useEffect(
+        function () {
+          if (editingId !== undefined) {
+            const input = inputRef.current
+            if (input) {
+              if (typeof input.focus === 'function') input.focus({ preventScroll: true })
+              if (typeof input.select === 'function') input.select()
+            }
+            return
+          }
+          const tabId = restoreFocus.current
+          if (tabId === undefined) return
+          restoreFocus.current = undefined
+          const button = labelRefs.current.get(tabId)
+          if (button && typeof button.focus === 'function') button.focus({ preventScroll: true })
+        },
+        [editingId],
+      )
       const snapshot = controller.snapshot()
+      const editingTabExists =
+        editingId !== undefined &&
+        snapshot !== undefined &&
+        snapshot.sessionId === editingSession.current &&
+        snapshot.tabs.some(tab => tab.id === editingId)
+      React.useEffect(
+        function () {
+          if (editingId === undefined || editingTabExists) return
+          editingSession.current = undefined
+          cancelEdit.current = false
+          restoreFocus.current = undefined
+          setEditingId(undefined)
+        },
+        [editingId, editingTabExists],
+      )
       if (snapshot === undefined) return null
       const bar = snapshot.bar
       const splitActive = snapshot.tabs.some(tab => tab.split)
       const splitLabel = splitActive ? translate('unsplitTerminal') : translate('splitTerminal')
+      const beginEditing = tab => {
+        if (!tab.canRename) return
+        cancelEdit.current = false
+        editingSession.current = snapshot.sessionId
+        setDraft(tab.label || translate('terminal'))
+        setEditingId(tab.id)
+      }
+      const finishEditing = (tab, cancelled) => {
+        if (editingId !== tab.id) return
+        const name = draft.trim()
+        const previous = tab.label || translate('terminal')
+        cancelEdit.current = false
+        editingSession.current = undefined
+        restoreFocus.current = tab.id
+        setEditingId(undefined)
+        if (cancelled || name === '' || name === previous) return
+        void controller.renameTab(snapshot.sessionId, tab.id, name)
+      }
       return React.createElement(
         'div',
         {
@@ -1806,7 +2096,7 @@ window.__ModuleLoader__.load({
         React.createElement(
           'div',
           { style: panelBarStyles.tabs, role: 'tablist' },
-          ...snapshot.tabs.map((tab, index) =>
+          ...snapshot.tabs.map(tab =>
             React.createElement(
               'div',
               {
@@ -1816,17 +2106,63 @@ window.__ModuleLoader__.load({
                   ...(tab.active ? panelBarStyles.tabActive : tab.split ? panelBarStyles.tabSplit : {}),
                 },
               },
-              React.createElement(
-                'button',
-                {
-                  type: 'button',
-                  role: 'tab',
-                  'aria-selected': tab.active,
-                  style: panelBarStyles.tabLabel,
-                  onClick: () => controller.selectTab(snapshot.sessionId, tab.id),
-                },
-                `${translate('terminal')} ${index + 1}`,
-              ),
+              editingId === tab.id
+                ? React.createElement('input', {
+                    ref: inputRef,
+                    type: 'text',
+                    value: draft,
+                    maxLength: 120,
+                    'aria-label': translate('renameTerminal'),
+                    style: panelBarStyles.tabEditor,
+                    spellCheck: false,
+                    autoComplete: 'off',
+                    onChange: event => setDraft(event.target.value),
+                    onClick: event => event.stopPropagation(),
+                    onDoubleClick: event => event.stopPropagation(),
+                    onBlur: () => {
+                      const cancelled = cancelEdit.current
+                      cancelEdit.current = false
+                      finishEditing(tab, cancelled)
+                    },
+                    onKeyDown: event => {
+                      event.stopPropagation()
+                      if (event.nativeEvent && event.nativeEvent.isComposing) return
+                      if (event.key === 'Escape') {
+                        cancelEdit.current = true
+                        event.currentTarget.blur()
+                      } else if (event.key === 'Enter') {
+                        event.currentTarget.blur()
+                      }
+                    },
+                  })
+                : React.createElement(
+                    'button',
+                    {
+                      ref: element => {
+                        if (element) labelRefs.current.set(tab.id, element)
+                        else labelRefs.current.delete(tab.id)
+                      },
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': tab.active,
+                      'aria-description': translate('renameTerminalHint'),
+                      title: tab.hint || tab.label || undefined,
+                      style: panelBarStyles.tabLabel,
+                      onClick: () => controller.selectTab(snapshot.sessionId, tab.id),
+                      onDoubleClick: event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        beginEditing(tab)
+                      },
+                      onKeyDown: event => {
+                        if (event.key !== 'F2' || !tab.canRename) return
+                        event.preventDefault()
+                        event.stopPropagation()
+                        beginEditing(tab)
+                      },
+                    },
+                    tab.label || translate('terminal'),
+                  ),
               React.createElement(
                 'button',
                 {
@@ -1872,7 +2208,7 @@ window.__ModuleLoader__.load({
       label: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px' },
       select: {
         padding: '6px 8px',
-        borderRadius: '8px',
+        borderRadius: CONTROL_RADIUS,
         font: 'inherit',
         border: '1px solid var(--dsw-alias-border-l2)',
         background: 'var(--dsw-alias-bg-layer-1)',
@@ -1881,7 +2217,7 @@ window.__ModuleLoader__.load({
       row: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
       button: {
         padding: '6px 12px',
-        borderRadius: '8px',
+        borderRadius: CONTROL_RADIUS,
         font: 'inherit',
         border: '1px solid var(--dsw-alias-border-l2)',
         background: 'var(--dsw-alias-bg-layer-2)',

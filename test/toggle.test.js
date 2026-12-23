@@ -123,6 +123,11 @@ const fakeReact = {
     hookStates[index] = deps
     pendingEffects.push(setup)
   },
+  useRef(initial) {
+    const index = hookCursor++
+    if (!Object.hasOwn(hookStates, index)) hookStates[index] = { current: initial }
+    return hookStates[index]
+  },
 }
 
 await import(pathToFileURL(path.resolve(import.meta.dirname, '../client.js')).href)
@@ -249,7 +254,8 @@ function buildEnv(opts = {}) {
       shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
     })
   }
-  const remoteCalls = { environment: 0, create: [], close: [] }
+  const remoteCalls = { environment: 0, create: [], close: [], rename: [] }
+  let renameFails = !!opts.renameFails
   const timers = []
   const state = {
     expanded: opts.expanded ?? false,
@@ -269,10 +275,15 @@ function buildEnv(opts = {}) {
   const languageListeners = new Set()
   const mountedListeners = new Set()
   const openTabsListeners = new Set()
+  const terminalInfoListeners = new Set()
   const notify = set => {
     for (const fn of set) fn()
   }
   const notifyOpenTabs = () => notify(openTabsListeners)
+  const emitTerminalInfos = () => {
+    const list = hostTerminals.map(info => ({ ...info, shell: { ...info.shell } }))
+    for (const listener of terminalInfoListeners) listener(list)
+  }
 
   const sidebar = {
     tabsIn: () => tabs,
@@ -376,12 +387,22 @@ function buildEnv(opts = {}) {
           shell: { path: '/bin/zsh', name: 'zsh', args: ['-i'] },
         }
         hostTerminals.push(info)
+        emitTerminalInfos()
         return { ok: true, value: info }
       },
       async close(sessionId, id) {
         remoteCalls.close.push(id)
         const index = hostTerminals.findIndex(info => info.id === id)
         if (index >= 0) hostTerminals.splice(index, 1)
+        emitTerminalInfos()
+        return { ok: true, value: undefined }
+      },
+      async rename(sessionId, id, title) {
+        remoteCalls.rename.push({ sessionId, id, title })
+        const info = hostTerminals.find(candidate => candidate.id === id)
+        if (renameFails || !info) return { ok: false, error: { message: 'rename failed' } }
+        info.title = title
+        emitTerminalInfos()
         return { ok: true, value: undefined }
       },
       async list() {
@@ -406,7 +427,13 @@ function buildEnv(opts = {}) {
     boundTerminal(sessionId, contentId) {
       return bindings.get(contentId)
     },
+    watch(sessionId, listener) {
+      terminalInfoListeners.add(listener)
+      emitTerminalInfos()
+      return () => terminalInfoListeners.delete(listener)
+    },
   }
+  if (opts.noTerminalWatch) delete webTerminals.watch
   const config = {
     prewarm: {
       get: () => prewarmValue,
@@ -504,6 +531,7 @@ function buildEnv(opts = {}) {
       language: languageListeners,
       mounted: mountedListeners,
       openTabs: openTabsListeners,
+      terminalInfo: terminalInfoListeners,
     },
     configPage,
     panelBar,
@@ -522,6 +550,14 @@ function buildEnv(opts = {}) {
     },
     setMarker(next) {
       sidebarMarkerPresent = next
+    },
+    setTerminalInfo(id, patch) {
+      const info = hostTerminals.find(candidate => candidate.id === id)
+      if (info) Object.assign(info, patch)
+      emitTerminalInfos()
+    },
+    setRenameFails(next) {
+      renameFails = next
     },
     notifyOpenTabs,
     async run(id = 'konata9.terminal.toggle') {
@@ -1011,6 +1047,28 @@ function tabButtons() {
   return findAll(pageTree, 'button').filter(button => button.props && button.props.role === 'tab')
 }
 
+function tabLabels() {
+  return tabButtons().map(button => button.children[0])
+}
+
+function renameInput() {
+  return findAll(pageTree, 'input').find(input => input.props && input.props['aria-label'] === 'Rename terminal')
+}
+
+/** Finish an inline rename the way the input's keyboard handler does. */
+function keyRename(input, key) {
+  input.props.onKeyDown({
+    key,
+    nativeEvent: { isComposing: false },
+    stopPropagation() {},
+    currentTarget: {
+      blur() {
+        input.props.onBlur()
+      },
+    },
+  })
+}
+
 function closeTabButtons(env) {
   const label = env.panelBar.options.inject().translate('closeTerminalTab')
   return findAll(pageTree, 'button').filter(button => button.props && button.props['aria-label'] === label)
@@ -1224,6 +1282,153 @@ test('tabs: clicking a tab switches the active terminal and moves focus', async 
   assert.equal(focusCalls[focusCalls.length - 1], `float-${firstId}`)
 })
 
+test('tabs: directory labels disambiguate duplicates and explicit names win', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  await clickBar('New terminal')
+  const [first, second] = env.hostTerminals
+  env.setTerminalInfo(first.id, { cwd: '/work/project' })
+  env.setTerminalInfo(second.id, { cwd: '/other/project' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['work/project', 'other/project'])
+  assert.equal(barController(env).snapshot().tabs[0].hint, '/work/project')
+
+  env.setTerminalInfo(second.id, { cwd: '/work/project' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['project', 'project · 2'])
+
+  env.setTerminalInfo(first.id, { title: 'Dev server' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['Dev server', 'project'], 'an explicit name does not need a suffix')
+  assert.equal(tabButtons()[0].props.title, 'Dev server')
+
+  env.setTerminalInfo(first.id, { title: 'zsh' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['project', 'project · 2'], 'the shell default is not an explicit name')
+})
+
+test('tabs: directory labels handle Windows paths, roots, and missing metadata', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  await clickBar('New terminal')
+  const [first, second] = env.hostTerminals
+  env.setTerminalInfo(first.id, { cwd: 'C:\\Work\\app\\' })
+  env.setTerminalInfo(second.id, { cwd: '/srv/app' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['Work/app', 'srv/app'])
+
+  env.setTerminalInfo(first.id, { cwd: 'C:\\' })
+  env.setTerminalInfo(second.id, { cwd: '/' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['C:', '/'])
+
+  const bare = buildEnv({ tabs: [], language: 'en', noTerminalWatch: true })
+  await openBar(bare)
+  assert.equal(barController(bare).snapshot().tabs[0].label, '')
+  assert.deepEqual(tabLabels(), ['Terminal'])
+})
+
+test('tabs: double-click renames the shared Host terminal and F2 opens the editor', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  const terminalId = env.hostTerminals[0].id
+  env.setTerminalInfo(terminalId, { cwd: '/work/app' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['app'])
+
+  tabButtons()[0].props.onKeyDown({
+    key: 'F2',
+    preventDefault() {},
+    stopPropagation() {},
+  })
+  assert.ok(renameInput(), 'F2 starts inline editing')
+  keyRename(renameInput(), 'Escape')
+  assert.equal(env.remoteCalls.rename.length, 0)
+  assert.equal(renameInput(), undefined)
+
+  tabButtons()[0].props.onDoubleClick({
+    preventDefault() {},
+    stopPropagation() {},
+  })
+  assert.equal(renameInput().props.value, 'app')
+  renameInput().props.onChange({ target: { value: '  Build logs  ' } })
+  await flush()
+  keyRename(renameInput(), 'Enter')
+  await flush()
+  assert.deepEqual(env.remoteCalls.rename.at(-1), { sessionId: 's1', id: terminalId, title: 'Build logs' })
+  assert.deepEqual(tabLabels(), ['Build logs'])
+
+  env.setTerminalInfo(terminalId, { title: 'Deploy' })
+  await flush()
+  assert.deepEqual(tabLabels(), ['Deploy'], 'a native DSH rename updates the panel')
+
+  const calls = env.remoteCalls.rename.length
+  tabButtons()[0].props.onDoubleClick({ preventDefault() {}, stopPropagation() {} })
+  renameInput().props.onChange({ target: { value: 'Discarded' } })
+  await flush()
+  keyRename(renameInput(), 'Escape')
+  await flush()
+  assert.equal(env.remoteCalls.rename.length, calls)
+  assert.deepEqual(tabLabels(), ['Deploy'])
+
+  env.setRenameFails(true)
+  tabButtons()[0].props.onDoubleClick({ preventDefault() {}, stopPropagation() {} })
+  renameInput().props.onChange({ target: { value: 'Broken' } })
+  await flush()
+  keyRename(renameInput(), 'Enter')
+  await flush()
+  assert.equal(env.remoteCalls.rename.length, calls + 1)
+  assert.deepEqual(tabLabels(), ['Deploy'], 'a failed rename keeps the previous name')
+})
+
+test('panel chrome: compact radii follow the outer shape and restore pane corners', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: true } },
+  })
+  const entry = { paneId: 'float-t1', element: makeFloatElement('float-t1') }
+  entry.element.style.borderBottomRightRadius = '13px'
+  floatRegistry.set('t1', entry)
+  await settle(env)
+  const single = entry.element.style
+  assert.equal(single.borderTopLeftRadius, '0')
+  assert.equal(single.borderTopRightRadius, '0')
+  assert.equal(single.borderBottomLeftRadius, 'var(--dsw-radius-sm)')
+  assert.equal(single.borderBottomRightRadius, 'var(--dsw-radius-sm)')
+  env.dispose()
+  assert.equal(entry.element.style.borderBottomRightRadius, '13px', 'native inline corners are restored')
+  assert.equal(entry.element.style.borderBottomLeftRadius, '')
+})
+
+test('panel bar: tabs and actions use the compact control radius', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  assert.equal(pageTree.props.style.borderRadius, 'var(--dsw-radius-sm) var(--dsw-radius-sm) 0 0')
+  assert.ok(
+    findAll(pageTree, 'div').some(
+      node =>
+        node.props.style &&
+        node.props.style.height === '28px' &&
+        node.props.style.borderRadius === 'var(--dsw-radius-xs)',
+    ),
+    'the tab surface is compact instead of a rounded pill',
+  )
+  assert.equal(barButton('New terminal').props.style.borderRadius, 'var(--dsw-radius-xs)')
+  await clickBar('New terminal')
+  await clickBar('Split terminal')
+  const snapshot = barController(env).snapshot()
+  const left = floatRegistry.get(snapshot.tabs.find(tab => tab.active).id).element.style
+  const right = floatRegistry.get(snapshot.tabs.find(tab => tab.split).id).element.style
+  assert.equal(left.borderBottomLeftRadius, 'var(--dsw-radius-sm)')
+  assert.equal(left.borderBottomRightRadius, '0')
+  assert.equal(right.borderBottomLeftRadius, '0')
+  assert.equal(right.borderBottomRightRadius, 'var(--dsw-radius-sm)')
+
+  mountPage(env)
+  assert.equal(findAll(pageTree, 'select')[0].props.style.borderRadius, 'var(--dsw-radius-xs)')
+  assert.ok(findAll(pageTree, 'button').some(button => button.props.style.borderRadius === 'var(--dsw-radius-xs)'))
+})
+
 test('split: the active tab and its next tab render side by side', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
   await openSplitBar(env)
@@ -1426,7 +1631,7 @@ test('split: clicking the partner tab swaps which pane is active', async () => {
   const before = barController(env).snapshot()
   const partner = before.tabs.find(tab => tab.split)
   assert.ok(partner)
-  const firstTab = tabButtons().find(button => button.children[0] === 'Terminal 1')
+  const firstTab = tabButtons()[before.tabs.findIndex(tab => tab.id === partner.id)]
   assert.ok(firstTab)
   firstTab.props.onClick()
   await flush()

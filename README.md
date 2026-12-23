@@ -11,7 +11,7 @@ and makes no changes to it.
 
 ![DeepSeek Harness in a new session with the floating terminal panel open at the bottom](docs/screenshots/terminal-window.png)
 
-_The plugin's terminal panel open in a new DeepSeek Harness session (sidebar collapsed)._
+_The plugin's terminal panel open in a new DeepSeek Harness session._
 
 ## What it does
 
@@ -59,13 +59,22 @@ While split, clicking a tab makes it the active left pane, clicking the split
 partner swaps the two panes, and clicking the split button again returns to one
 pane. The partner stays open as a tab.
 
+By default a tab shows the last segment of its terminal's directory. Duplicate
+folders are first distinguished by the shortest different parent suffix and
+only then numbered; a custom title set by the user or an Agent takes
+precedence. Double-click a tab name, or focus a tab and press F2, to rename it
+in place. Enter or leaving the field saves, Escape cancels, and the name lives
+on the DSH terminal object, so the panel and native views stay in sync. The
+directory and title come from DSH's current terminal record: this plugin does
+not track live `cd` changes or the foreground process.
+
 ![The floating terminal panel with two tabs and terminal output](docs/screenshots/terminal-panel.png)
 
-_Detail: the panel's tab bar and a terminal showing the plugin's files._
+_Detail: a directory-named tab and a second tab renamed in place to "Build logs"._
 
 ![Two terminals side by side in the bottom panel](docs/screenshots/terminal-split.png)
 
-_Split view: two terminal tabs shown side by side in the same panel._
+_Split view: a directory-named tab beside a tab renamed in place to "Build logs"._
 
 The new-terminal shortcut opens a closed panel too, appends to its saved record
 if one exists, and otherwise starts a fresh panel without adopting an existing
