@@ -1266,12 +1266,23 @@ test('registers complete English and Chinese dictionaries', () => {
   )
 })
 
-test('panel bar: exposes one tab plus new-terminal and split controls', async () => {
+test('panel bar: exposes one tab plus new-terminal, split, and hide controls', async () => {
   const env = buildEnv({ tabs: [], language: 'en' })
   await openBar(env)
   assert.equal(pageTree.props.ref, barController(env).attachBar)
   assert.ok(barButton('New terminal'))
   assert.ok(barButton('Split terminal'))
+  const hideButton = barButton('Hide terminal panel')
+  assert.ok(hideButton)
+  const hideIcon = hideButton.children[0]
+  assert.equal(hideIcon.type, 'svg')
+  assert.equal(hideIcon.props.width, 16)
+  assert.equal(hideIcon.props.height, 16)
+  assert.equal(hideIcon.props['aria-hidden'], 'true')
+  const actions = pageTree.children
+    .filter(child => child && child.type === 'button')
+    .map(child => child.props['aria-label'])
+  assert.deepEqual(actions, ['New terminal', 'Split terminal', 'Hide terminal panel'])
   const tabs = tabButtons()
   assert.equal(tabs.length, 1)
   assert.equal(tabs[0].props['aria-selected'], true)
@@ -1281,10 +1292,36 @@ test('panel bar: the language preference updates its controls live', async () =>
   const env = buildEnv({ tabs: [], language: 'en' })
   await openBar(env)
   assert.ok(barButton('New terminal'))
+  assert.ok(barButton('Hide terminal panel'))
   env.setLanguage('zh')
   await flush()
   assert.ok(barButton('新建终端'))
   assert.ok(barButton('分屏终端'))
+  assert.ok(barButton('隐藏终端面板'))
+})
+
+test('panel bar: the hide button conceals the panel and keeps its terminals', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  await clickBar('New terminal')
+  const before = savedPanel()
+  assert.equal(env.tabs.length, 2)
+  const closedBefore = env.remoteCalls.close.length
+
+  await clickBar('Hide terminal panel')
+  assert.equal(barController(env).snapshot(), undefined)
+  assert.equal(savedPanel().open, false)
+  assert.deepEqual(savedPanel().tabs, before.tabs)
+  assert.equal(env.tabs.length, 2, 'hiding the panel keeps every terminal tab')
+  assert.equal(env.remoteCalls.close.length, closedBefore, 'no terminal process is closed')
+  assert.equal(floatRegistry.get(before.tabs[0]).element.style.visibility, 'hidden')
+  assert.equal(floatRegistry.get(before.tabs[1]).element.style.visibility, 'hidden')
+
+  await env.run()
+  await flush()
+  mountBar(env)
+  assert.equal(barController(env).snapshot().tabs.length, 2)
+  assert.equal(savedPanel().open, true)
 })
 
 test('tabs: the new-terminal button opens a second terminal and makes it active', async () => {

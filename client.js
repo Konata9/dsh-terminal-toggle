@@ -70,6 +70,7 @@ window.__ModuleLoader__.load({
           'Follow DSH uses the app language (Settings → General → Language). Pick 中文 or English to override it for this plugin only.',
         terminal: 'Terminal',
         newTerminal: 'New terminal',
+        hidePanel: 'Hide terminal panel',
         splitTerminal: 'Split terminal',
         unsplitTerminal: 'Close split view',
         closeTerminalTab: 'Close terminal',
@@ -100,6 +101,7 @@ window.__ModuleLoader__.load({
         languageHint: '跟随 DSH 使用应用语言（设置 → 通用 → 语言）。选择中文或 English 可单独覆盖本插件的界面语言。',
         terminal: '终端',
         newTerminal: '新建终端',
+        hidePanel: '隐藏终端面板',
         splitTerminal: '分屏终端',
         unsplitTerminal: '取消分屏',
         closeTerminalTab: '关闭终端',
@@ -1690,6 +1692,18 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /** Hide the open panel without ending its shells, keeping every tab for the next open. */
+      function hidePanel(sessionId) {
+        if (!stillCurrent(sessionId)) return Promise.resolve()
+        return runExclusive(sessionId, 'hide', async () => {
+          await verifying.get(sessionId)
+          if (!stillCurrent(sessionId)) return
+          const state = states.get(sessionId)
+          if (state === undefined || !state.open) return
+          await closePanel(sessionId, state)
+        })
+      }
+
       /**
        * Create a terminal in the active (left) pane and make it current. A
        * fresh state is created only after the terminal exists, so a cancelled
@@ -2051,6 +2065,7 @@ window.__ModuleLoader__.load({
         subscribe,
         snapshot,
         toggle,
+        hidePanel,
         newTerminal,
         toggleSplit,
         selectTab,
@@ -2250,6 +2265,9 @@ window.__ModuleLoader__.load({
       },
       action: {
         flex: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
         width: '28px',
         height: '28px',
         padding: 0,
@@ -2268,7 +2286,7 @@ window.__ModuleLoader__.load({
       },
     }
 
-    /** The bar above the terminal panes: tabs, new terminal, and split. */
+    /** The bar above the terminal panes: tabs, new terminal, split, and hide. */
     function TerminalPanelBar(props) {
       const controller = props.controller
       const translate = props.translate
@@ -2462,6 +2480,35 @@ window.__ModuleLoader__.load({
             onClick: () => controller.toggleSplit(snapshot.sessionId),
           },
           '◫',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: panelBarStyles.action,
+            'aria-label': translate('hidePanel'),
+            title: translate('hidePanel'),
+            onClick: () => controller.hidePanel(snapshot.sessionId),
+          },
+          React.createElement(
+            'svg',
+            {
+              width: 16,
+              height: 16,
+              viewBox: '0 0 16 16',
+              fill: 'none',
+              'aria-hidden': 'true',
+              focusable: 'false',
+              style: { display: 'block' },
+            },
+            React.createElement('path', {
+              d: 'M3.5 5.75 8 10.25 12.5 5.75',
+              stroke: 'currentColor',
+              strokeWidth: 1.6,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            }),
+          ),
         ),
       )
     }

@@ -24,6 +24,7 @@ Tabs and split view:
 ## Features
 
 - **Toggle terminal** (`Cmd/Ctrl+J`) shows or hides the bottom panel; shells keep running while it is hidden.
+- The **▾** button at the right of the tab bar hides the bottom panel too.
 - **New terminal tab** (`` Ctrl+Shift+` ``) opens the panel and adds a terminal.
 - **Toggle terminal split** (`Ctrl+Shift+5`) shows the active tab and the next terminal side by side.
 - Each tab shows the last segment of the terminal's current directory and follows `cd`; duplicates get a parent folder first, then a number.
@@ -42,7 +43,7 @@ The last two use **Control** on macOS to avoid the system screenshot shortcut an
 
 ## Tabs and split view
 
-- Click a tab to switch terminals, **+** to create one, and × on a tab to close that terminal (which ends its shell).
+- Click a tab to switch terminals, **+** to create one, × on a tab to close that terminal (which ends its shell), or **▾** at the right to hide the panel while its shells keep running.
 - The split button shows the active tab and the next terminal side by side, creating a second terminal when only one exists. While split, clicking a tab makes it the active left pane; pressing the split button again returns to one pane and keeps the partner as a tab.
 - A tab shows the last segment of the current directory. The directory comes from OSC 7 that the shell reports before its prompt (supported by oh-my-zsh, iTerm2 shell integration, and others); without that report the tab keeps the launch directory.
 - Double-click a tab name, or focus a tab and press F2, to rename it. Enter or leaving the field saves, Escape cancels, and the name lives on the DSH terminal object, so native views stay in sync. Renaming it back to the shell's default name (such as `zsh`) restores directory naming.
