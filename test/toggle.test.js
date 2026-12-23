@@ -417,6 +417,33 @@ function buildEnv(opts = {}) {
     },
   }
   const webTerminals = {
+    view(sessionId, key, contentId, terminalId, shellPath) {
+      const mapKey = `${sessionId}\\n${key}`
+      let view = terminalViews.get(mapKey)
+      if (view === undefined) {
+        let snapshot = { render: undefined }
+        const listeners = new Set()
+        view = {
+          key,
+          terminalId,
+          contentId,
+          shellPath,
+          state: {
+            getSnapshot: () => snapshot,
+            subscribe(listener) {
+              listeners.add(listener)
+              return () => listeners.delete(listener)
+            },
+            set(next) {
+              snapshot = next
+              for (const listener of [...listeners]) listener()
+            },
+          },
+        }
+        terminalViews.set(mapKey, view)
+      }
+      return view
+    },
     async recover() {
       return hostTerminals.map(info => ({ ...info }))
     },
@@ -434,6 +461,14 @@ function buildEnv(opts = {}) {
     },
   }
   if (opts.noTerminalWatch) delete webTerminals.watch
+  const terminalViews = new Map()
+  const emitTerminalRender = (tabId, frame) => {
+    const view = terminalViews.get(`s1\\n${tabId}`)
+    assert.ok(view, `tab ${tabId} has a terminal view`)
+    const current = view.state.getSnapshot()
+    const revision = (current.revision ?? 0) + 1
+    view.state.set({ ...current, revision, render: { revision, frame } })
+  }
   const config = {
     prewarm: {
       get: () => prewarmValue,
@@ -526,6 +561,14 @@ function buildEnv(opts = {}) {
     bindCalls,
     timers,
     frames,
+    terminalViews,
+    emitTerminalRender,
+    emitTerminalOutput(tabId, data) {
+      emitTerminalRender(tabId, { type: 'output', data })
+    },
+    emitTerminalSnapshot(tabId) {
+      emitTerminalRender(tabId, { type: 'snapshot', sequence: 0, screen: '', writable: true })
+    },
     listeners: {
       prewarm: prewarmListeners,
       language: languageListeners,
@@ -1326,6 +1369,135 @@ test('tabs: directory labels handle Windows paths, roots, and missing metadata',
   await openBar(bare)
   assert.equal(barController(bare).snapshot().tabs[0].label, '')
   assert.deepEqual(tabLabels(), ['Terminal'])
+})
+
+test('tabs: OSC 7 output updates labels and hints, including split sequences', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  const [tabId] = savedPanel().tabs
+
+  env.emitTerminalOutput(tabId, 'banner\x1b]7;file://host/Users/me/Work%20Space/project\x07more')
+  await flush()
+  assert.deepEqual(tabLabels(), ['project'])
+  assert.equal(barController(env).snapshot().tabs[0].hint, '/Users/me/Work Space/project')
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file:///tmp/sp')
+  env.emitTerminalOutput(tabId, 'aced%20name\x1b\\')
+  await flush()
+  assert.deepEqual(tabLabels(), ['spaced name'])
+  assert.equal(barController(env).snapshot().tabs[0].hint, '/tmp/spaced name')
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file:///one/two\x07\x1b]7;file:///three/four\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['four'])
+  assert.equal(barController(env).snapshot().tabs[0].hint, '/three/four')
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file://host/C:/Work/app\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['app'])
+  assert.equal(barController(env).snapshot().tabs[0].hint, 'C:/Work/app')
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file:///broken/%ZZ\x07')
+  env.emitTerminalOutput(tabId, '\x1b]7;not-a-file-url\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['app'], 'malformed directory reports are ignored')
+})
+
+test('tabs: live directories recompute duplicate names and respect explicit titles', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  await clickBar('New terminal')
+  const [firstTab, secondTab] = savedPanel().tabs
+
+  env.emitTerminalOutput(firstTab, '\x1b]7;file:///w/project\x07')
+  env.emitTerminalOutput(secondTab, '\x1b]7;file:///w/project\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['project', 'project · 2'])
+
+  env.emitTerminalOutput(firstTab, '\x1b]7;file:///other/project\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['other/project', 'w/project'])
+
+  env.emitTerminalOutput(secondTab, '\x1b]7;file:///other/project\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['project', 'project · 2'])
+
+  const [first] = env.hostTerminals
+  env.setTerminalInfo(first.id, { title: 'Deploy' })
+  await flush()
+  env.emitTerminalOutput(firstTab, '\x1b]7;file:///srv/unique\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['Deploy', 'project'])
+  env.setTerminalInfo(first.id, { title: 'zsh' })
+  await flush()
+  assert.deepEqual(
+    tabLabels(),
+    ['unique', 'project'],
+    'the shell default resumes automatic naming with the latest directory',
+  )
+})
+
+test('tabs: live directories survive snapshots and partial sequences are reset', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  const [tabId] = savedPanel().tabs
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file:///tmp/old\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['old'])
+
+  env.emitTerminalSnapshot(tabId)
+  await flush()
+  assert.deepEqual(tabLabels(), ['old'], 'a reconnect snapshot does not discard the last reported directory')
+
+  env.emitTerminalOutput(tabId, 'junk\x1b]7;file:///tmp/incomplete')
+  env.emitTerminalSnapshot(tabId)
+  env.emitTerminalOutput(tabId, 'still junk\x1b]7;file:///tmp/fresh\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['fresh'])
+})
+
+test('tabs: the last live directory is remembered across reload and pruned on close', async () => {
+  const env = buildEnv({ tabs: [], language: 'en' })
+  await openBar(env)
+  const [tabId] = savedPanel().tabs
+  const terminalId = env.hostTerminals[0].id
+
+  env.emitTerminalOutput(tabId, '\x1b]7;file:///persisted/dir\x07')
+  await flush()
+  assert.equal(savedPanel().cwds[terminalId], '/persisted/dir')
+
+  const restored = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    bindings: { t1: terminalId },
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: true, cwds: { [terminalId]: '/persisted/dir' } } },
+  })
+  floatRegistry.set('t1', { paneId: 'float-t1', element: makeFloatElement('float-t1') })
+  await settle(restored)
+  mountBar(restored)
+  assert.deepEqual(tabLabels(), ['dir'])
+  assert.equal(barController(restored).snapshot().tabs[0].hint, '/persisted/dir')
+
+  restored.emitTerminalOutput('t1', '\x1b]7;file:///tmp/after-reload\x07')
+  await flush()
+  assert.deepEqual(tabLabels(), ['after-reload'])
+
+  closeTabButtons(restored)[0].props.onClick()
+  await flush()
+  assert.equal(savedPanel().open, false)
+  assert.deepEqual(savedPanel().cwds, {})
+})
+
+test('tabs: a directory saved for a terminal that is gone is pruned', async () => {
+  const env = buildEnv({
+    tabs: [{ id: 't1', kind: 'terminal' }],
+    bindings: { t1: 'term-gone' },
+    gone: ['term-gone'],
+    panels: { s1: { tabs: ['t1'], activeId: 't1', open: true, cwds: { 'term-gone': '/stale' } } },
+  })
+  await settle(env)
+  assert.deepEqual(env.tabs, [])
+  assert.deepEqual(savedPanel().cwds, {})
 })
 
 test('tabs: double-click renames the shared Host terminal and F2 opens the editor', async () => {

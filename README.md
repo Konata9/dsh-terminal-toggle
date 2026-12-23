@@ -59,14 +59,18 @@ While split, clicking a tab makes it the active left pane, clicking the split
 partner swaps the two panes, and clicking the split button again returns to one
 pane. The partner stays open as a tab.
 
-By default a tab shows the last segment of its terminal's directory. Duplicate
-folders are first distinguished by the shortest different parent suffix and
-only then numbered; a custom title set by the user or an Agent takes
-precedence. Double-click a tab name, or focus a tab and press F2, to rename it
-in place. Enter or leaving the field saves, Escape cancels, and the name lives
-on the DSH terminal object, so the panel and native views stay in sync. The
-directory and title come from DSH's current terminal record: this plugin does
-not track live `cd` changes or the foreground process.
+By default a tab shows the last segment of its terminal's directory and follows
+the shell's current directory as you `cd`. Duplicate folders are first
+distinguished by the shortest different parent suffix from the latest paths and
+only then numbered; a custom title set by the user or an Agent takes precedence.
+Double-click a tab name, or focus a tab and press F2, to rename it in place.
+Enter or leaving the field saves, Escape cancels, and the name lives on the DSH
+terminal object, so the panel and native views stay in sync. The live directory
+comes from OSC 7 reported by the shell before its prompt (supported by oh-my-zsh,
+iTerm2 shell integration, and others); without that report the tab keeps the
+launch directory. The last reported directory is remembered per terminal and
+reused after a reload. The plugin still does not track foreground process names
+and keeps the last local directory while SSH or another program owns the prompt.
 
 ![The floating terminal panel with two tabs and terminal output](docs/screenshots/terminal-panel.png)
 

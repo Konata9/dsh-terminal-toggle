@@ -41,6 +41,10 @@ window.__ModuleLoader__.load({
     const PANEL_MIN_HEIGHT = 160
     /** How long a Session's terminal check may run before the panel shows anyway. */
     const VERIFY_TIMEOUT_MS = 2000
+    /** Longest unterminated OSC carry kept between terminal output frames. */
+    const OSC_CARRY_LIMIT = 4096
+    /** Longest reported terminal directory retained for a label. */
+    const LIVE_CWD_LIMIT = 4096
     const dictionaries = {
       en: {
         command: 'Toggle terminal',
@@ -257,6 +261,90 @@ window.__ModuleLoader__.load({
       return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
     }
 
+    /** Remove terminal control characters from a reported directory without rewriting its spaces. */
+    function cleanTerminalPath(value) {
+      let cleaned = ''
+      for (const character of value) {
+        const code = character.codePointAt(0)
+        if (code >= 0x20 && code !== 0x7f) cleaned += character
+      }
+      return cleaned.trim()
+    }
+
+    /**
+     * Read the directory from one OSC 7 payload (`7;file://host/path`).
+     * Shell integrations percent-encode the path and may use either POSIX or
+     * Windows drive paths; malformed reports are ignored rather than guessed.
+     */
+    function parseOsc7Directory(payload) {
+      const prefix = '7;file://'
+      if (typeof payload !== 'string' || !payload.startsWith(prefix)) return undefined
+      const rest = payload.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash < 0) return undefined
+      const path = rest.slice(slash)
+      let decoded
+      try {
+        decoded = decodeURIComponent(path)
+      } catch (_invalidEncoding) {
+        return undefined
+      }
+      // file:///C:/... is how Windows drive paths appear in a file URL.
+      if (/^\/[A-Za-z]:(?:[\\/]|$)/.test(decoded)) decoded = decoded.slice(1)
+      decoded = cleanTerminalPath(decoded)
+      if (decoded === '' || decoded.length > LIVE_CWD_LIMIT) return undefined
+      return decoded
+    }
+
+    /**
+     * Incremental OSC 7 scanner for raw terminal output. A sequence can span
+     * output frames, so only an unfinished sequence is carried to the next
+     * frame; the carry is bounded and reset on a reconnect snapshot.
+     */
+    function createOsc7Scanner() {
+      let carry = ''
+      return {
+        feed(data) {
+          if (typeof data !== 'string' || data === '') return undefined
+          const text = carry + data
+          carry = ''
+          let directory
+          let cursor = 0
+          for (;;) {
+            const start = text.indexOf('\x1b]', cursor)
+            if (start < 0) break
+            let end = -1
+            let after = -1
+            for (let index = start + 2; index < text.length; index += 1) {
+              const code = text.charCodeAt(index)
+              if (code === 7) {
+                end = index
+                after = index + 1
+                break
+              }
+              if (code === 0x1b && text.charCodeAt(index + 1) === 0x5c) {
+                end = index
+                after = index + 2
+                break
+              }
+            }
+            if (end < 0) {
+              const pending = text.slice(start)
+              if (pending.length <= OSC_CARRY_LIMIT) carry = pending
+              break
+            }
+            const found = parseOsc7Directory(text.slice(start + 2, end))
+            if (found !== undefined) directory = found
+            cursor = after
+          }
+          return directory
+        },
+        reset() {
+          carry = ''
+        },
+      }
+    }
+
     /**
      * A Host title that differs from the shell's default name is an explicit
      * terminal name. DSH has no separate title-source flag, so equality with
@@ -274,8 +362,8 @@ window.__ModuleLoader__.load({
      * Names for a tab strip. Explicit names win. Otherwise use the directory
      * leaf, extending duplicate leaves to the shortest distinguishing parent
      * suffix and, only for identical directories, a compact ordinal suffix.
-     * DSH's terminal records are launch-time metadata, so no live shell state
-     * is inferred here.
+     * An entry's `cwd` is the shell-reported directory when one is known; the
+     * Host record's cwd stays the launch-time fallback.
      */
     function terminalTabLabels(entries) {
       const described = entries.map(entry => {
@@ -283,10 +371,11 @@ window.__ModuleLoader__.load({
         if (!info) return { id: entry.id, label: '', hint: '', automatic: false, parts: [] }
         const explicit = explicitTerminalTitle(info)
         if (explicit !== '') return { id: entry.id, label: explicit, hint: explicit, automatic: false, parts: [] }
-        const parts = pathSegments(info.cwd)
+        const cwd = typeof entry.cwd === 'string' && entry.cwd.trim() !== '' ? entry.cwd : info.cwd
+        const parts = pathSegments(cwd)
         const shellName = cleanLabel(info.shell && info.shell.name)
         const label = parts.length > 0 ? parts.at(-1) : shellName
-        const hint = cleanLabel(info.cwd) || cleanLabel(info.title) || label
+        const hint = cleanLabel(cwd) || cleanLabel(info.title) || label
         return { id: entry.id, label, hint, automatic: label !== '', parts }
       })
       const groups = new Map()
@@ -560,7 +649,20 @@ window.__ModuleLoader__.load({
         typeof raw.splitId === 'string' && raw.splitId !== activeId && tabs.includes(raw.splitId)
           ? raw.splitId
           : undefined
-      return { tabs, activeId, splitId, open: raw.open === true }
+      const cwds = {}
+      if (raw.cwds && typeof raw.cwds === 'object' && !Array.isArray(raw.cwds)) {
+        for (const [id, value] of Object.entries(raw.cwds)) {
+          if (typeof value !== 'string') continue
+          const cwd = cleanTerminalPath(value)
+          if (id !== '' && cwd !== '' && cwd.length <= LIVE_CWD_LIMIT) cwds[id] = cwd
+        }
+      }
+      return { tabs, activeId, splitId, open: raw.open === true, cwds }
+    }
+
+    /** A fresh saved panel record, including its remembered shell directories. */
+    function newPanelState() {
+      return { tabs: [], activeId: undefined, splitId: undefined, open: false, cwds: {} }
     }
 
     function loadPanelStates() {
@@ -906,6 +1008,8 @@ window.__ModuleLoader__.load({
       let offTerminalInfo
       let infoSession
       let terminalInfos = new Map()
+      /** Read-only raw-output observers, one per managed tab, for shell-reported directories. */
+      const directoryTrackers = new Map()
 
       function currentSession() {
         const mounted = sidebar.mounted
@@ -968,6 +1072,135 @@ window.__ModuleLoader__.load({
         } catch (_terminalInfoUnavailable) {
           /* labels fall back to the localized terminal name */
         }
+      }
+
+      /** The DSH terminal view for a managed tab, using the identity its terminal plugin uses. */
+      function terminalViewOf(sessionId, tab, terminalId) {
+        const terminals = context.ctx && context.ctx.webTerminals
+        if (!terminals || typeof terminals.view !== 'function') return undefined
+        let contentId = tab.contentId
+        let shellPath
+        try {
+          const domain = sidebar.tabDomain
+          const occurrence =
+            domain && typeof domain.occurrence === 'function' ? domain.occurrence(sessionId, { id: tab.id }) : undefined
+          const navigation =
+            occurrence && occurrence.navigation && typeof occurrence.navigation.getSnapshot === 'function'
+              ? occurrence.navigation.getSnapshot()
+              : undefined
+          if (navigation && typeof navigation.address === 'string' && navigation.address !== '') {
+            contentId = navigation.address
+          }
+          if (navigation && navigation.params && typeof navigation.params.shellPath === 'string') {
+            shellPath = navigation.params.shellPath
+          }
+        } catch (_navigationUnavailable) {
+          /* the tab record still carries the content identity */
+        }
+        try {
+          return terminals.view(sessionId, tab.id, contentId, terminalId, shellPath)
+        } catch (_viewUnavailable) {
+          return undefined
+        }
+      }
+
+      function releaseDirectoryTracker(tracker) {
+        try {
+          if (typeof tracker.off === 'function') tracker.off()
+        } catch (_unsubscribeFailed) {
+          /* the view owns its own lifetime */
+        }
+        tracker.off = undefined
+      }
+
+      function stopDirectoryTrackers() {
+        for (const tracker of directoryTrackers.values()) releaseDirectoryTracker(tracker)
+        directoryTrackers.clear()
+      }
+
+      /**
+       * Follow raw terminal output for each managed terminal and record the
+       * latest directory its shell reports through OSC 7. Reading the existing
+       * TerminalView state needs no second attachment and cannot take input
+       * control; DSH keeps floated tab views mounted while the panel is hidden.
+       */
+      function trackTerminalDirectories(sessionId, state, terminals) {
+        for (const [tabId, tracker] of [...directoryTrackers]) {
+          if (tracker.sessionId !== sessionId || !state.tabs.includes(tabId)) {
+            releaseDirectoryTracker(tracker)
+            directoryTrackers.delete(tabId)
+          }
+        }
+        const bound = new Set()
+        let complete = true
+        let dirty = false
+        for (const tabId of state.tabs) {
+          const tab = terminals.get(tabId)
+          if (!tab) continue
+          const terminalId = boundTerminalId(context.ctx, sessionId, tab)
+          if (terminalId === undefined) {
+            complete = false
+            continue
+          }
+          bound.add(terminalId)
+          const existing = directoryTrackers.get(tabId)
+          if (existing !== undefined) {
+            if (existing.terminalId === terminalId) continue
+            releaseDirectoryTracker(existing)
+            directoryTrackers.delete(tabId)
+            delete state.cwds[existing.terminalId]
+            dirty = true
+          }
+          const view = terminalViewOf(sessionId, tab, terminalId)
+          const store = view && view.state
+          if (!store || typeof store.getSnapshot !== 'function' || typeof store.subscribe !== 'function') {
+            continue
+          }
+          const tracker = {
+            sessionId,
+            terminalId,
+            off: undefined,
+            revision: undefined,
+            scanner: createOsc7Scanner(),
+          }
+          const observe = () => {
+            if (disposed || directoryTrackers.get(tabId) !== tracker) return
+            const current = store.getSnapshot()
+            const render = current && current.render
+            if (!render || render.revision === tracker.revision) return
+            tracker.revision = render.revision
+            if (render.frame.type === 'snapshot') {
+              tracker.scanner.reset()
+              return
+            }
+            if (render.frame.type !== 'output') return
+            const cwd = tracker.scanner.feed(render.frame.data)
+            if (cwd === undefined) return
+            const live = states.get(sessionId)
+            if (live === undefined || live.cwds[terminalId] === cwd) return
+            live.cwds[terminalId] = cwd
+            save()
+            notify()
+          }
+          try {
+            const off = store.subscribe(observe)
+            tracker.off = typeof off === 'function' ? off : undefined
+          } catch (_subscribeFailed) {
+            continue
+          }
+          directoryTrackers.set(tabId, tracker)
+          observe()
+        }
+        // Drop remembered directories once every remaining tab has a known binding.
+        if (complete) {
+          for (const id of Object.keys(state.cwds)) {
+            if (!bound.has(id)) {
+              delete state.cwds[id]
+              dirty = true
+            }
+          }
+        }
+        if (dirty) save()
       }
 
       /**
@@ -1055,7 +1288,7 @@ window.__ModuleLoader__.load({
       function ensureState(sessionId) {
         let state = states.get(sessionId)
         if (state === undefined) {
-          state = { tabs: [], activeId: undefined, splitId: undefined, open: false }
+          state = newPanelState()
           states.set(sessionId, state)
         }
         return state
@@ -1120,6 +1353,12 @@ window.__ModuleLoader__.load({
             sidebar.close(tabId)
           } catch (_closeFailed) {
             continue
+          }
+          delete state.cwds[bound]
+          const tracker = directoryTrackers.get(tabId)
+          if (tracker !== undefined) {
+            releaseDirectoryTracker(tracker)
+            directoryTrackers.delete(tabId)
           }
           state.tabs = state.tabs.filter(id => id !== tabId)
           changed = true
@@ -1360,10 +1599,9 @@ window.__ModuleLoader__.load({
         const active = sidebar.active()
         const chosen = active && floats.some(tab => tab.id === active.id) ? active.id : floats[floats.length - 1].id
         return {
+          ...newPanelState(),
           tabs: floats.map(tab => tab.id),
           activeId: chosen,
-          splitId: undefined,
-          open: false,
         }
       }
 
@@ -1382,7 +1620,7 @@ window.__ModuleLoader__.load({
             if (terminals.length > 0) {
               const active = sidebar.active()
               const chosen = active && terminals.some(tab => tab.id === active.id) ? active.id : terminals[0].id
-              state = { tabs: [chosen], activeId: chosen, splitId: undefined, open: false }
+              state = { ...newPanelState(), tabs: [chosen], activeId: chosen }
             }
           }
           if (state !== undefined) states.set(sessionId, state)
@@ -1590,6 +1828,14 @@ window.__ModuleLoader__.load({
         } catch (_closeFailed) {
           return
         }
+        const closedTab = recordsOf(sessionId).terminals.get(tabId)
+        const closedTerminal = closedTab && boundTerminalId(context.ctx, sessionId, closedTab)
+        if (closedTerminal !== undefined) delete state.cwds[closedTerminal]
+        const closedTracker = directoryTrackers.get(tabId)
+        if (closedTracker !== undefined) {
+          releaseDirectoryTracker(closedTracker)
+          directoryTrackers.delete(tabId)
+        }
         const wasActive = state.activeId === tabId
         if (state.splitId === tabId) state.splitId = undefined
         state.tabs = state.tabs.filter(id => id !== tabId)
@@ -1623,7 +1869,12 @@ window.__ModuleLoader__.load({
         const entries = tabs.map(tabId => {
           const tab = terminals.get(tabId)
           const terminalId = boundTerminalId(context.ctx, id, tab)
-          return { id: tabId, terminalId, info: terminalId === undefined ? undefined : terminalInfos.get(terminalId) }
+          return {
+            id: tabId,
+            terminalId,
+            info: terminalId === undefined ? undefined : terminalInfos.get(terminalId),
+            cwd: terminalId === undefined ? undefined : state.cwds[terminalId],
+          }
         })
         const labels = terminalTabLabels(entries)
         return {
@@ -1679,6 +1930,7 @@ window.__ModuleLoader__.load({
           lastSession = sessionId
           pendingFloat.clear()
           stopTerminalInfo()
+          stopDirectoryTrackers()
         }
         if (sessionId === undefined || closing.has(sessionId)) {
           if (sessionChanged) notify()
@@ -1702,6 +1954,16 @@ window.__ModuleLoader__.load({
         const ready = layoutReady(sessionId, all)
         const changed = reconcile(state, terminals, ready)
         if (changed) save()
+        if (ready) {
+          if (state.tabs.length > 0) trackTerminalDirectories(sessionId, state, terminals)
+          else {
+            stopDirectoryTrackers()
+            if (Object.keys(state.cwds).length > 0) {
+              state.cwds = {}
+              save()
+            }
+          }
+        }
         const layout = panelGeometry()
         const geometry = `${layout.bar.x}:${layout.bar.y}:${layout.bar.width}:${layout.bar.height}`
         const geometryChanged = geometry !== lastBarGeometry
@@ -1778,6 +2040,7 @@ window.__ModuleLoader__.load({
           if (offResize) offResize()
           if (observer) observer.disconnect()
           stopTerminalInfo()
+          stopDirectoryTrackers()
           barElement = undefined
           pendingBarReveal = undefined
           restore()
