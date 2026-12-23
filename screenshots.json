@@ -1,7 +1,10 @@
 {
   "screenshots": [
-    "docs/screenshots/terminal-window.png",
-    "docs/screenshots/terminal-panel.png",
-    "docs/screenshots/terminal-split.png"
+    "docs/screenshots/terminal-window-light.png",
+    "docs/screenshots/terminal-window-dark.png",
+    "docs/screenshots/terminal-panel-light.png",
+    "docs/screenshots/terminal-panel-dark.png",
+    "docs/screenshots/terminal-split-light.png",
+    "docs/screenshots/terminal-split-dark.png"
   ]
 }
