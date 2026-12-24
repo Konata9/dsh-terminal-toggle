@@ -8,6 +8,12 @@ Toggle the DeepSeek Harness terminal with **Cmd/Ctrl+J** as a floating panel at 
 
 [中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · Requires DSH 0.3.x
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to index this repository and show its plugin information on that site.
+
+The Desktop app is the primary target: the default shortcuts only apply there.
+
 ## Screenshots
 
 | Light                                                                                  | Dark                                                                                 |
@@ -51,8 +57,10 @@ The last two use **Control** on macOS to avoid the system screenshot shortcut an
 
 ## Install
 
+This plugin is built for the Desktop app first. In a browser (`dsh web`) it installs and works, but the three commands ship unbound, so bind them in **Settings → General → Edit shortcuts**.
+
 ```sh
-# npm
+# npm (Desktop app, recommended)
 dsh plugin --profile desktop add @konata9/dsh-terminal-toggle
 
 # GitHub
@@ -60,6 +68,9 @@ dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle
 
 # local directory
 dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
+
+# npm (browser / dsh web)
+dsh plugin --profile web add @konata9/dsh-terminal-toggle
 ```
 
 In the Desktop app you can also use **Plugins → Add plugin** and paste the package name, Git address, or local directory.
@@ -85,6 +96,12 @@ Changes apply immediately, with no restart. You can also set them in your profil
 ## Rebind the shortcuts
 
 Open **Settings → General → Edit shortcuts** (or `Cmd/Ctrl+/`), find **Toggle terminal**, **New terminal tab**, or **Toggle terminal split**, and record a new combination.
+
+## Permissions and data
+
+- No network access, no telemetry, and no external services: everything runs locally through DSH's terminal API.
+- The panel creates and closes local shells through DSH's terminal controller; the × on a tab ends that shell.
+- The panel state lives in the browser's local storage, custom tab names are stored on the DSH terminal objects, and the `prewarm` and `language` preferences are stored in your profile configuration.
 
 ## Known limitations
 

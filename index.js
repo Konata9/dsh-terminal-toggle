@@ -13,4 +13,6 @@ export const Config = z.object({
 })
 
 /** The Client module registers the panel shortcuts, toggle behavior, and configuration page. */
-export function apply() {}
+export function apply(ctx) {
+  void ctx
+}

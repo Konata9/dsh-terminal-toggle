@@ -8,6 +8,10 @@
 
 [English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · 需要 DSH 0.3.x
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+本插件优先适配 Desktop 应用，快捷键默认值只在 Desktop 生效。
+
 ## 截图
 
 | 亮色                                                                        | 暗色                                                                       |
@@ -51,8 +55,10 @@ macOS 上后两个快捷键使用 Control，以避开系统截图快捷键和 DS
 
 ## 安装
 
+本插件优先适配 Desktop 应用。浏览器（`dsh web`）下可以正常安装使用，但三个命令默认无绑定，需要在 **设置 → 通用 → 编辑快捷键** 中自行绑定。
+
 ```sh
-# npm
+# npm（Desktop 应用，推荐）
 dsh plugin --profile desktop add @konata9/dsh-terminal-toggle
 
 # GitHub
@@ -60,6 +66,9 @@ dsh plugin --profile desktop add github:Konata9/dsh-terminal-toggle
 
 # 本地目录
 dsh plugin --profile desktop add /path/to/dsh-terminal-toggle
+
+# npm（浏览器 / dsh web）
+dsh plugin --profile web add @konata9/dsh-terminal-toggle
 ```
 
 也可以在 Desktop 的 **插件 → 添加插件** 中粘贴包名、Git 地址或本地目录。
@@ -85,6 +94,12 @@ npm 页面：<https://www.npmjs.com/package/@konata9/dsh-terminal-toggle>
 ## 修改快捷键
 
 **设置 → 通用 → 编辑快捷键**（或 `⌘/Ctrl+/`），找到 **切换终端**、**新建终端标签** 或 **切换终端分屏**，录制新的组合键。
+
+## 权限与数据
+
+- 不联网、无遥测、不依赖任何外部服务：全部通过 DSH 的终端接口在本机完成。
+- 面板通过 DSH 的终端接口创建和结束本机 shell；点标签上的 × 会结束对应 shell。
+- 面板状态保存在浏览器 localStorage，自定义标签名保存在 DSH 终端对象上，`prewarm` 与 `language` 偏好保存在 profile 配置里。
 
 ## 已知限制
 
