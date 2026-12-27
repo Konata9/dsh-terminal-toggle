@@ -6,7 +6,7 @@
 
 用 **⌘/Ctrl+J** 把 DeepSeek Harness 的终端切换为贴在窗口底部、与对话栏同宽的悬浮面板。面板内每个终端一个标签，可左右分屏，标签名跟随 shell 的当前目录。
 
-[English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · 需要 DSH 0.3.x
+[English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · 需要 DSH 0.4.x
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
@@ -108,7 +108,7 @@ npm 页面：<https://www.npmjs.com/package/@konata9/dsh-terminal-toggle>
 - 实时目录依赖 shell 的 OSC 7 上报；不追踪前台进程名，SSH 或全屏程序期间保持上一次本地目录。
 - 面板状态（是否打开、标签、当前标签、分屏搭档）按会话保存在浏览器 localStorage 中。
 - 面板还没有记录时，会接管已有的悬浮终端标签或一个运行中的右侧栏终端；已退出的终端不会被接管。
-- 需要 DeepSeek Harness 0.3.x。
+- 需要 DeepSeek Harness 0.4.x（`engines.dsh: ^0.4.0-rc.1`）。
 
 ## 许可证
 

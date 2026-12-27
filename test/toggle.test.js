@@ -142,9 +142,9 @@ assert.deepEqual(plugin.inject, [
   'sidebarRight',
   'slots',
   'remote',
-  'remote.terminal',
+  'remote:terminal',
   'webTerminals',
-  'timer',
+  'std:timer',
 ])
 
 function makeFloatElement(paneId) {
@@ -497,13 +497,15 @@ function buildEnv(opts = {}) {
     remote,
     webTerminals,
     get: name => (name === 'theme' ? { getTheme: () => ({ fontSizes: { terminal: 13 } }) } : undefined),
-    timer: {
-      timeout(fn, delay) {
-        const entry = { fn, delay, cancelled: false }
-        timers.push(entry)
-        return () => {
-          entry.cancelled = true
-        }
+    std: {
+      timer: {
+        timeout(fn, delay) {
+          const entry = { fn, delay, cancelled: false }
+          timers.push(entry)
+          return () => {
+            entry.cancelled = true
+          }
+        },
       },
     },
     locale: {

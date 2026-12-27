@@ -2731,7 +2731,16 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['locale', 'shortcuts', 'sidebarRight', 'slots', 'remote', 'remote.terminal', 'webTerminals', 'timer'],
+      inject: [
+        'locale',
+        'shortcuts',
+        'sidebarRight',
+        'slots',
+        'remote',
+        'remote:terminal',
+        'webTerminals',
+        'std:timer',
+      ],
       apply(ctx, config) {
         const effectiveLocale = () => {
           const language = languageOf(config)
@@ -2748,7 +2757,7 @@ window.__ModuleLoader__.load({
         }
         const sidebar = ctx.sidebarRight
         const lifetime = new AbortController()
-        const prewarmer = createPrewarmer(ctx, sidebar, config, ctx.timer, lifetime.signal)
+        const prewarmer = createPrewarmer(ctx, sidebar, config, ctx.std.timer, lifetime.signal)
         const context = {
           ctx,
           sidebar,

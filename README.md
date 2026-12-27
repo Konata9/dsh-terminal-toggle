@@ -6,7 +6,7 @@
 
 Toggle the DeepSeek Harness terminal with **Cmd/Ctrl+J** as a floating panel at the bottom of the window, spanning the conversation column. The panel keeps one tab per terminal, can show two side by side, and names each tab after the shell's current directory.
 
-[中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · Requires DSH 0.3.x
+[中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · Requires DSH 0.4.x
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
@@ -110,7 +110,7 @@ Open **Settings → General → Edit shortcuts** (or `Cmd/Ctrl+/`), find **Toggl
 - The live directory depends on the shell reporting OSC 7. The plugin does not track foreground process names and keeps the last local directory while SSH or a full-screen program owns the prompt.
 - The panel state (open, tabs, active tab, split partner) is stored per session in the browser's local storage.
 - When the panel has no record yet, it adopts existing floating terminal tabs or one running right-sidebar terminal; exited terminals are not adopted.
-- Requires DeepSeek Harness 0.3.x.
+- Requires DeepSeek Harness 0.4.x (`engines.dsh: ^0.4.0-rc.1`).
 
 ## License
 
