@@ -16,6 +16,12 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to index this repo
 
 The Desktop app is the primary target: the default shortcuts only apply there.
 
+## Demo
+
+![Toggling the terminal, opening a second tab, and toggling split view](docs/screenshots/demo.gif)
+
+The recording runs through **Cmd/Ctrl+J** to toggle the bottom panel, **Ctrl+Shift+`** to add a terminal tab, and **Ctrl+Shift+5** to toggle split view.
+
 ## Screenshots
 
 | Light                                                                                  | Dark                                                                                 |

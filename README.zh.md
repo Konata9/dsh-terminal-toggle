@@ -14,6 +14,12 @@
 
 本插件优先适配 Desktop 应用，快捷键默认值只在 Desktop 生效。
 
+## 演示
+
+![切换终端、新建标签和切换分屏的 GIF 演示](docs/screenshots/demo.gif)
+
+演示依次用 **⌘/Ctrl+J** 展开和隐藏底部面板，用 **Ctrl+Shift+`** 新建终端标签，用 **Ctrl+Shift+5** 切换左右分屏。
+
 ## 截图
 
 | 亮色                                                                        | 暗色                                                                       |
