@@ -8,6 +8,8 @@ Toggle the DeepSeek Harness terminal with **Cmd/Ctrl+J** as a floating panel at 
 
 [中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · Requires DSH 0.4.x
 
+**Category:** UI & Experience (interface)
+
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to index this repository and show its plugin information on that site.

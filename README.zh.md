@@ -8,6 +8,8 @@
 
 [English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-terminal-toggle) · MIT · 需要 DSH 0.4.x
 
+**能力分类**：界面与体验（interface）
+
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 本插件优先适配 Desktop 应用，快捷键默认值只在 Desktop 生效。
